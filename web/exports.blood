@@ -23,3 +23,20 @@ pub fn export_map(mut out: [u8], index: u32) -> u32 {
     if index.to_u64() >= cases.len() { return 0 }
     write_text(mut out, std.json.encode(draw_map(cases[index.to_u64()].config)))
 }
+
+/// The liquid lives in the page's memory, as an array of `Drop`.
+@export("gate_drop_size")
+pub fn export_drop_size() -> u32 { std.mem.size_of<Drop>().to_u32() }
+
+@export("gate_drops_per_payment")
+pub fn export_drops_per_payment() -> u32 { PER_PAYMENT.to_u32() }
+
+@export("gate_pour")
+pub fn export_pour(mut drops: [Drop], w: f32, y: f32, right: u32, extra: u32) {
+    pour(mut drops, w, y, right, extra)
+}
+
+@export("gate_flow")
+pub fn export_flow(mut drops: [Drop], w: f32, h: f32, x: f32, y: f32, dx: f32, dy: f32, ticks: u32) {
+    flow(mut drops, w, h, x, y, dx, dy, ticks)
+}

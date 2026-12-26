@@ -1,0 +1,22 @@
+namespace web
+
+/// Pours `payments` on the left, lets them settle, and counts the drops outside the glass.
+fn spilled(payments: u64) -> u64 {
+    let drops: Vec<Drop> = []
+    for _ in 0..payments * PER_PAYMENT { drops.push(Drop.default()) }
+    for i in 0..payments {
+        pour(mut drops[i * PER_PAYMENT..(i + 1) * PER_PAYMENT], 1200.0, 200.0, 0, i.to_u32())
+        flow(mut drops[..(i + 1) * PER_PAYMENT], 1200.0, 640.0, -999.0, 0.0, 0.0, 0.0, 700)
+    }
+    let outside: u64 = 0
+    for p in drops {
+        assert p.x > 0.0 && p.x < 600.0 && p.y < 640.0 - FLOOR
+        if std.f32.abs(p.x - 300.0) > HALF { outside += 1 }
+    }
+    outside
+}
+
+test "one payment fits the glass and a second one overflows" {
+    assert spilled(1) == 0
+    assert spilled(2) > PER_PAYMENT / 2
+}

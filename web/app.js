@@ -32,101 +32,64 @@ async function load() {
   blood.__wasm_call_ctors?.();
   const at = blood.blood_alloc(ROOM, 16) >>> 0;
   if (!at) throw new Error("the module has no memory left");
-  return (name, ...args) => {
+  const ask = (name, ...args) => {
     const length = blood[name](at, ROOM, ...args) >>> 0;
     if (!length) throw new Error(`${name} returned nothing`);
     const text = new TextDecoder().decode(new Uint8Array(blood.memory.buffer, at, length));
     // Blood prints enum names in full: "Phase.Sent".
     return JSON.parse(text, (_, v) => typeof v === "string" ? v.replace(/^(Phase|Event)\./, "") : v);
   };
+  return { ask, blood };
 }
 
 // ---- Crash test ----
 
 const TESTS = [
-  ["No failure", "Nothing breaks, so both agents pay once. The difference only shows when something fails."],
+  ["No failure", "Nothing breaks, so both agents pay once. Now break something."],
   ["Kill the server", "The server dies right after the money leaves. The plain agent wakes up with no memory and pays again. The protected agent finds its note and asks the bank first."],
   ["Drop the bank’s reply", "The payment works, but the bank’s answer never arrives. The plain agent takes silence as failure and pays again. The protected agent asks the bank."],
   ["Approve 3 days late", "While the approval waits, a colleague pays the refund by hand. The plain agent trusts the old approval and pays anyway. The protected agent checks the order again."],
   ["Retry storm", "The same request arrives three more times. The plain agent pays every time. The protected agent recognises it and pays once."],
 ];
-const HITS = { Crash: "Server killed", PayLost: "Reply lost", Repeat: "Same request again", PaidByHand: "Paid by hand" };
-// Where the sled stands. `Down` is absent: a crashed sled stays where it stopped.
-const PLACE = { Ask: 0, Ready: 1, Noted: 2, Check: 2, Sent: 3, Quiet: 3, Done: 4 };
-
-const SLED = `
-  <svg class="sled" viewBox="0 0 96 88" aria-hidden="true">
-    <path class="ink body" stroke-width="3" d="M4 66H84L92 74V79H4Z"/>
-    <circle class="solid" cx="20" cy="82" r="6"/><circle class="solid" cx="74" cy="82" r="6"/>
-    <path class="ink" fill="none" stroke-width="6" stroke-linecap="round" d="M20 28 27 63H48"/>
-    CAGE
-    <g class="dummy">
-      <path class="ink" fill="none" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" d="M33 38 36 58H56L64 66"/>
-      <path class="ink" fill="none" stroke-width="5" stroke-linecap="round" d="M35 42 48 50 60 44"/>
-      <use href="#target" x="20" y="6" width="28" height="28"/>
-      BELT
-    </g>
-  </svg>`;
-const CAGE = `<path class="ink" fill="none" stroke-width="3.5" d="M10 66V12Q10 3 19 3H54Q61 3 64 9L82 66"/>`;
-const BELT = `<path fill="none" stroke="#ffc814" stroke-width="4" d="M31 36 44 60"/>`;
+const HITS = { Crash: "Server killed", PayLost: "The bank’s reply is lost", Repeat: "The same request again", PaidByHand: "A colleague pays by hand" };
 
 class Lane {
-  constructor(name) {
+  constructor(name, side, liquid) {
+    Object.assign(this, { side, liquid });
     this.root = document.querySelector(`[data-lane=${name}]`);
-    const safe = name === "protected";
-    this.track = el("div", { className: "track" });
-    this.track.setAttribute("aria-hidden", "true");
-    this.track.innerHTML = `<div class="tape"></div>${SLED.replace("CAGE", safe ? CAGE : "").replace("BELT", safe ? BELT : "")}<div class="barrier"></div>`;
-    this.flag = el("div", { className: "flag" });
-    this.stops = ["Approve", "Note", "Pay", "Save"].map((text, i) => {
-      const stop = el("span", { className: "stop", textContent: text });
-      stop.style.setProperty("--i", i + 1);
-      return stop;
-    });
-    this.track.append(this.flag, ...this.stops);
-    this.total = el("div", { className: "total" });
-    this.notes = el("div", { className: "notes", ariaHidden: "true" });
-    this.result = el("p", { className: "result" });
-    this.result.setAttribute("aria-live", "polite");
-    this.events = el("ol", { className: "events" });
-    this.root.append(
-      this.track,
-      el("div", { className: "money" }, el("p", { className: "received", textContent: "The customer receives" }), this.total, this.notes, this.result),
-      el("details", { className: "log", open: !narrow.matches }, el("summary", { textContent: "What happened" }), this.events),
-    );
+    this.events = $(`${name}-events`);
+    this.total = el("p", { className: "total" });
+    this.now = el("p", { className: "now" });
+    this.now.setAttribute("aria-live", "polite");
+    this.root.append(this.total, this.now);
     this.reset();
   }
   reset() {
-    this.root.classList.remove("hit", "down", "over");
-    this.track.style.setProperty("--at", 0);
-    this.stops.forEach((s) => s.classList.remove("on"));
+    this.root.classList.remove("hit", "down", "over", "end");
     this.paid = 0;
     this.total.textContent = money(0);
-    this.notes.replaceChildren();
     this.events.replaceChildren();
-    this.result.textContent = "";
+    this.now.textContent = "";
   }
   show(frame) {
     const { classList } = this.root;
     classList.remove("hit");
     if (frame.fault) {
-      this.flag.textContent = HITS[frame.event];
-      void this.track.offsetWidth; // restarts the jolt when failures come back to back
+      void this.root.offsetWidth; // restarts the jolt when failures come back to back
       classList.add("hit");
+      this.liquid?.fail(this.side);
     }
-    classList.toggle("down", frame.phase === "Down");
-    if (frame.phase in PLACE) {
-      const at = PLACE[frame.phase];
-      this.track.style.setProperty("--at", at);
-      this.stops.forEach((s, i) => s.classList.toggle("on", i + 1 === at));
-    }
+    const down = frame.phase === "Down";
+    classList.toggle("down", down);
+    if (this.liquid) this.liquid.wanted[this.side] = down ? 0 : 1;
 
     const paid = frame.agent_payments + frame.hand_payments;
+    this.now.textContent = frame.fault ? HITS[frame.event] : frame.text;
     const row = el("li", { className: frame.fault ? "fault" : "" }, el("span", { textContent: frame.text }));
     if (paid > this.paid) {
-      const extra = paid > 1 ? " extra" : "";
-      this.notes.append(el("div", { className: `note new${extra}`, textContent: money(1) }));
-      row.append(el("span", { className: `paid${extra}`, textContent: "+" + money(1) }));
+      const extra = paid > 1;
+      this.liquid?.pour(this.side, extra);
+      row.append(el("span", { className: extra ? "paid extra" : "paid", textContent: "+" + money(1) }));
     }
     if (frame.note) row.append(el("small", { textContent: frame.note }));
     this.events.append(row);
@@ -136,7 +99,8 @@ class Lane {
   }
   finish() {
     this.root.classList.remove("hit");
-    this.result.textContent = this.paid > 1
+    this.root.classList.add("end");
+    this.now.textContent = this.paid > 1
       ? `Paid ${this.paid === 2 ? "twice" : this.paid + " times"}. That is ${money(this.paid - 1)} too much.`
       : "Paid once. Correct.";
   }
@@ -149,12 +113,10 @@ async function crashTest(ask, lanes, index) {
   const mine = ++turn;
   const runs = [ask("gate_run", index, 0), ask("gate_run", index, 1)];
   press($("tests"), index);
+  if (index) $("tests").children[1].classList.remove("next");
   $("why").textContent = TESTS[index][1];
+  lanes[0].liquid?.clear();
   lanes.forEach((lane) => lane.reset());
-  const box = $("lanes").getBoundingClientRect();
-  if (box.top > innerHeight * .6 || box.top < 0) {
-    $("lanes").scrollIntoView({ behavior: still.matches ? "auto" : "smooth" });
-  }
   await wait(350);
   for (let i = 0; i < Math.max(runs[0].length, runs[1].length); i++) {
     if (mine !== turn) return;
@@ -162,7 +124,8 @@ async function crashTest(ask, lanes, index) {
       if (runs[k][i]) lane.show(runs[k][i]);
       else if (runs[k].length === i) lane.finish();
     });
-    await wait(runs.some((r) => r[i]?.fault) ? 950 : 700);
+    const shown = runs.map((r) => r[i]).filter(Boolean);
+    await wait(shown.some((f) => f.fault) ? 1500 : shown.some((f) => f.event === "Pay") ? 1700 : 850);
   }
   if (mine === turn) lanes.forEach((lane) => lane.finish());
 }
@@ -201,8 +164,7 @@ function layout(dots) {
   return points;
 }
 
-function curve([x1, y1], [x2, y2]) {
-  const bend = .14;
+function curve([x1, y1], [x2, y2], bend = .14) {
   return `M${x1} ${y1}Q${(x1 + x2) / 2 + (y2 - y1) * bend} ${(y1 + y2) / 2 - (x2 - x1) * bend} ${x2} ${y2}`;
 }
 
@@ -212,8 +174,12 @@ function drawMap() {
   const points = map.points = layout(dots);
   chart.setAttribute("viewBox", small ? "0 0 360 600" : "0 50 970 340");
   chart.replaceChildren();
-  for (const { from, to } of links) chart.append(svg("path", { class: "link", d: curve(points[from], points[to]) }));
-  map.hops = path.map(({ to }, i) => svg("path", { class: "hop", d: curve(points[i ? path[i - 1].to : 0], points[to]) }));
+  // Several strands per move, like the woven lines on a banknote.
+  for (const { from, to } of links) {
+    const d = [.02, .06, .1, .14, .18, .22, .26].map((bend) => curve(points[from], points[to], bend)).join("");
+    chart.append(svg("path", { class: "link", d }));
+  }
+  map.hops = path.map(({ to }, i) => svg("path", { class: "hop", pathLength: 1, d: curve(points[i ? path[i - 1].to : 0], points[to]) }));
   chart.append(...map.hops);
   dots.forEach((dot, i) => {
     chart.append(svg("circle", { class: dot.overpaid ? "dot bad" : "dot", cx: points[i][0], cy: points[i][1], r, style: `--n:${i}` }));
@@ -225,7 +191,8 @@ function drawMap() {
     chart.append(text);
   }
   map.here = svg("circle", { class: "here", r: r + 6 });
-  if (path.length) chart.append(map.here);
+  map.ripples = [0, 1, 2].map((i) => svg("circle", { class: "ripple", r: r + 6, style: `--n:${i}` }));
+  if (path.length) chart.append(map.here, ...map.ripples);
   goTo(map.step);
 }
 
@@ -236,6 +203,11 @@ function goTo(step) {
   const [x, y] = map.points[step ? path[step - 1].to : 0];
   map.here.setAttribute("cx", x); map.here.setAttribute("cy", y);
   map.here.style.cx = `${x}px`; map.here.style.cy = `${y}px`;
+  const landed = step > 0 && step === path.length;
+  for (const ring of map.ripples) {
+    ring.setAttribute("cx", x); ring.setAttribute("cy", y);
+    ring.classList.toggle("on", landed);
+  }
   [...$("steps").children].forEach(({ firstChild: button }, i) => {
     button.classList.toggle("done", i < step);
     if (i === step - 1) button.setAttribute("aria-current", "step"); else button.removeAttribute("aria-current");
@@ -286,15 +258,19 @@ function showBug(ask, index) {
 
 // ---- Start ----
 
-load().then((ask) => {
-  const lanes = [new Lane("plain"), new Lane("protected")];
-  $("tests").append(...TESTS.map(([name], i) => el("button", { type: "button", textContent: name, ariaPressed: "false", onclick: () => crashTest(ask, lanes, i) })));
+load().then(({ ask, blood }) => {
+  let liquid = null;
+  try { liquid = Liquid.start($("liquid"), blood, still); } catch (error) { console.error(error); }
+  const lanes = [new Lane("plain", 0, liquid), new Lane("protected", 1, liquid)];
+  $("tests").append(...TESTS.map(([name], i) => el("button", { type: "button", textContent: name, onclick: () => crashTest(ask, lanes, i) })));
+  $("tests").children[1].classList.add("next"); // the one to try first
   $("bugs").append(...BUGS.map((name, i) => el("button", { type: "button", textContent: name, onclick: () => showBug(ask, i) })));
   $("previous").onclick = () => { stop(); goTo(map.step - 1); };
   $("next").onclick = () => { stop(); goTo(map.step + 1); };
   $("play").onclick = play;
   narrow.addEventListener("change", drawMap);
   showBug(ask, 1);
+  crashTest(ask, lanes, 0);
 }).catch((error) => {
   console.error(error);
   $("problem").textContent = location.protocol === "file:"

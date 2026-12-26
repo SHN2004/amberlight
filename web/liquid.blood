@@ -1,0 +1,178 @@
+namespace web
+
+// The money as a liquid. It only illustrates: `core` decides when a payment happens, and the page
+// then pours one. Units are the page's own, y points down, and one tick is 1/120 s.
+
+/// One payment. Tuned so that it fills a glass to just under the brim.
+const PER_PAYMENT: u64 = 500
+const REACH: f32 = 25.0
+const DROP: f32 = 4.0
+/// The glass, measured on the inside. The page draws the same shape.
+const HALF: f32 = 104.0
+const DEEP: f32 = 236.0
+const WALL: f32 = 10.0
+const FLOOR: f32 = 26.0
+const PANE: f32 = 12.0
+const TOP_SPEED: f32 = 9.0
+
+/// WebGL reads the first five numbers.
+@derive(Copy, Default)
+@repr(C)
+pub struct Drop {
+    x: f32, y: f32, vx: f32, vy: f32,
+    /// 1 for money that should not have been paid.
+    extra: f32,
+    /// Ticks until it leaves the spout.
+    wait: f32,
+    pressure: f32, near: f32, ax: f32, ay: f32,
+    next: u32,
+}
+
+/// The page's size and the pointer, which stirs the liquid.
+@derive(Copy)
+struct Room { w: f32, h: f32, x: f32, y: f32, dx: f32, dy: f32 }
+
+fn finite(x: f32) -> bool { x - x == 0.0 }
+
+fn glass_at(w: f32, x: f32) -> f32 { if x < w * 0.5 { w * 0.25 } else { w * 0.75 } }
+
+/// Fills `drops` with one payment, queued at height `y` above the left glass (0) or the right (1).
+fn pour(mut drops: [Drop], w: f32, y: f32, right: u32, extra: u32) {
+    let x = if right != 0 { w * 0.75 } else { w * 0.25 }
+    for i in 0..drops.len() {
+        let spread = (std.rand.splitmix_word(42, i) % 1000).to_f32() / 1000.0 - 0.5
+        drops[i] = Drop {
+            x: x + spread * 34.0, y, vx: 0.0, vy: 6.0,
+            extra: if extra != 0 { 1.0 } else { 0.0 },
+            wait: i.to_f32() * 0.5,
+            ..Drop.default()
+        }
+    }
+}
+
+const COLUMNS: u64 = 96
+const CELLS: u64 = COLUMNS * 72
+
+fn cell(p: Drop) -> u64 {
+    let col = std.f32.clamp(p.x / REACH, 0.0, 93.0).to_u64() + 1
+    let row = std.f32.clamp(p.y / REACH + 2.0, 0.0, 69.0).to_u64() + 1
+    row * COLUMNS + col
+}
+
+fn neighbours(drops: [Drop], heads: [u32], p: Drop, visit: (Drop, f32, f32) -> ()) {
+    let start = cell(p) - COLUMNS - 1
+    for row in 0..3u64 {
+        for col in 0..3u64 {
+            let slot = heads[start + COLUMNS * row + col]
+            while slot != 0 {
+                let other = drops[slot.to_u64() - 1]
+                let dx = p.x - other.x
+                let dy = p.y - other.y
+                let d2 = dx * dx + dy * dy
+                if d2 < REACH * REACH && d2 > 0.00001 {
+                    let d = std.f32.sqrt(d2)
+                    visit(other, 1.0f32 - d / REACH, d)
+                }
+                slot = other.next
+            }
+        }
+    }
+}
+
+/// Double density relaxation, as in blood-lang.org's own liquid: `pressure` holds the surface
+/// together and `near` keeps drops apart.
+fn push(mut drops: [Drop], heads: [u32]) {
+    for i in 0..drops.len() {
+        if drops[i].wait > 0.0 { continue }
+        let density = 0.0f32
+        let near = 0.0f32
+        neighbours(drops, heads, drops[i]) { _, q, _ =>
+            density += q * q
+            near += q * q * q
+        }
+        drops[i].pressure = (density - 2.0) * 0.03
+        drops[i].near = near * 0.2
+    }
+    for i in 0..drops.len() {
+        let p = drops[i]
+        if p.wait > 0.0 { continue }
+        let ax = 0.0f32
+        let ay = 0.0f32
+        neighbours(drops, heads, p) { other, q, d =>
+            let force = q * (p.pressure + other.pressure + q * (p.near + other.near)) / d
+            let mix = 0.05f32 * q
+            ax += (p.x - other.x) * force + (other.vx - p.vx) * mix
+            ay += (p.y - other.y) * force + (other.vy - p.vy) * mix
+        }
+        drops[i].ax = ax
+        drops[i].ay = ay
+    }
+}
+
+/// Moves one drop, keeping it on its own side of the page and out of the glass wall. A correct
+/// payment always lands in the glass: only once a side is `over` may its liquid spill.
+fn travel(p: Drop, room: Room, over: bool) -> Drop {
+    let dx = p.x - room.x
+    let dy = p.y - room.y
+    let near = std.f32.clamp(1.0f32 - (dx * dx + dy * dy) / 8100.0, 0.0, 1.0)
+    let vx = (p.vx + p.ax + room.dx * near * 0.05) * 0.9985
+    let vy = (p.vy + p.ay + 0.055 + room.dy * near * 0.05) * 0.9985
+    let speed = std.f32.sqrt(vx * vx + vy * vy)
+    if speed > TOP_SPEED { vx *= TOP_SPEED / speed; vy *= TOP_SPEED / speed }
+    let x = p.x + vx
+    let y = p.y + vy
+
+    let middle = glass_at(room.w, p.x)
+    let floor = room.h - FLOOR
+    let brim = floor - WALL - DEEP
+    let was = std.f32.abs(p.x - middle)
+    let side = if p.x < middle { -1.0f32 } else { 1.0f32 }
+    if !over && std.f32.abs(x - middle) > HALF - DROP {
+        x = middle + side * (HALF - DROP)
+        vx *= -0.2
+    }
+    if y > brim {
+        // Which side of the wall it was on decides which side it stays on.
+        if was < HALF + WALL * 0.5 {
+            let bottom = floor - WALL - DROP
+            if y > bottom { y = bottom; vy *= -0.1 }
+            if std.f32.abs(x - middle) > HALF - DROP { x = middle + side * (HALF - DROP); vx *= -0.2 }
+        } else if std.f32.abs(x - middle) < HALF + WALL + DROP {
+            x = middle + side * (HALF + WALL + DROP)
+            vx *= -0.2
+        }
+    }
+    if y > floor - DROP { y = floor - DROP; vy *= -0.1; vx *= 0.99 }
+    let left = if p.x < room.w * 0.5 { 0.0f32 } else { room.w * 0.5 }
+    // Drops look wider than they are, so stop short of the pane in the middle.
+    let low = left + if left > 0.0 { PANE } else { DROP }
+    let high = left + room.w * 0.5 - if left > 0.0 { DROP } else { PANE }
+    if x < low { x = low; vx *= -0.2 }
+    if x > high { x = high; vx *= -0.2 }
+    Drop { x, y, vx, vy, ..p }
+}
+
+/// Advances every drop by `ticks`. (x, y) is the pointer and (dx, dy) how far it moved.
+fn flow(mut drops: [Drop], w: f32, h: f32, x: f32, y: f32, dx: f32, dy: f32, ticks: u32) {
+    if !finite(w) || !finite(h) || !finite(x) || !finite(y) || !finite(dx) || !finite(dy) { return }
+    let room = Room { w, h, x, y, dx, dy }
+    let heads = [0u32; 6912]
+    for _ in 0..ticks {
+        for i in 0..CELLS { heads[i] = 0 }
+        for i in 0..drops.len() {
+            if drops[i].wait > 0.0 { drops[i].wait -= 1.0; continue }
+            let at = cell(drops[i])
+            drops[i].next = heads[at]
+            heads[at] = i.to_u32() + 1
+        }
+        push(mut drops, heads)
+        let over_left = false
+        let over_right = false
+        for p in drops {
+            if p.extra > 0.0 && p.wait <= 0.0 { if p.x < w * 0.5 { over_left = true } else { over_right = true } }
+        }
+        for p in mut drops {
+            if p.wait <= 0.0 { p = travel(p, room, if p.x < w * 0.5 { over_left } else { over_right }) }
+        }
+    }
+}

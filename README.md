@@ -64,6 +64,8 @@ python3 -m http.server 8137 --bind 127.0.0.1 --directory web
 
 Open <http://127.0.0.1:8137>. Two agents get the same refund while you kill the server, drop the bank's reply, approve late or trigger a retry storm. Below that, the bug map shows every situation the rules allow, up to a double payment, with the verdict and shortest path from the checker. The `web` folder needs only a static file host once `gate.wasm` is built.
 
+The money is drawn as a liquid. `web/liquid.blood` moves it and WebGL2 draws it. It is only an illustration: `core.step` decides when a payment happens, and each payment pours one glass. Without WebGL2 the page still shows the totals and events.
+
 The retry storm injects three failures. The checker explores at most two, so the storm is a demonstration and not part of the bounded check.
 
 ## Check the toolchain
