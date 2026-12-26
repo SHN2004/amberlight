@@ -1,11 +1,12 @@
 namespace checker
 
-struct Case { name: str, config: core.Config }
+pub struct Case { pub name: str, pub config: core.Config }
 
 /// Failures the checker may inject.
-const FAULTS: u32 = 2
+pub const FAULTS: u32 = 2
 
-fn cases() -> Vec<Case> {
+/// The protected agent, then one case per missing protection.
+pub fn cases() -> Vec<Case> {
     let on = core.protected()
     [
         Case { name: "All four protections on", config: on },

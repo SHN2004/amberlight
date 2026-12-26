@@ -1,7 +1,7 @@
 namespace core
 
 /// Where one refund stands.
-@derive(Copy, Eq, Hash)
+@derive(Copy, Eq, Hash, Show)
 pub enum Phase {
     Ask,
     Ready,
@@ -36,7 +36,7 @@ pub struct Config {
     pub dedupe: bool,
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum Event {
     Approve,
     SaveNote,

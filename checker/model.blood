@@ -22,7 +22,7 @@ impl verify.Model<core.State, core.Event> for Refund {
 }
 
 /// Rule 1: the customer is paid at most once, by anyone.
-fn overpaid(s: core.State) -> bool { s.agent_payments.saturating_add(s.hand_payments) > 1 }
+pub fn overpaid(s: core.State) -> bool { s.agent_payments.saturating_add(s.hand_payments) > 1 }
 
 @derive(Copy)
 struct Edge { from: core.State, event: core.Event, to: core.State }
@@ -62,7 +62,7 @@ fn can_pay_once(states: [core.State]) -> bool {
     false
 }
 
-enum Verdict {
+pub enum Verdict {
     /// Rule 1 holds in every situation. The other rules were then checked on the same situations.
     Proved { states: u64, approval: bool, finish: bool, pays: bool },
     Violated(Vec<core.Event>),
@@ -70,7 +70,7 @@ enum Verdict {
     Undecided(str),
 }
 
-fn check(config: core.Config, faults: u32) -> Verdict {
+pub fn check(config: core.Config, faults: u32) -> Verdict {
     let m = Refund { config, faults }
     let report = verify.spec<Refund, core.State, core.Event>(m).try_explore(.{ name: "refund" })
     if report.verdict is verify.Proof.Violated { witness: verify.Witness.Trace { steps, .. }, .. } {

@@ -1,8 +1,8 @@
 # blood-gate
 
-A crash-safe harness for AI agent actions, written in [Blood](https://blood-lang.org). Early work: the rules and their checker are done; the browser demo, durable log and MCP proxy are not built yet. It uses fake money only and is not a payment service.
+A crash-safe harness for AI agent actions, written in [Blood](https://blood-lang.org). Early work: the rules, their checker and the browser demo are done; the durable log and MCP proxy are not built yet. It uses fake money only and is not a payment service.
 
-`core/rules.blood` holds one function, `core.step`, that decides what may happen next to a refund. The checker explores that same function, and the demo and proxy will run it.
+`core/rules.blood` holds one function, `core.step`, that decides what may happen next to a refund. The checker explores that same function, the browser demo runs it, and the proxy will too.
 
 ## Set up
 
@@ -32,6 +32,17 @@ blood run checker.main
 The second command prints the verdict for the protected agent, then the shortest path to a double payment with each protection turned off.
 
 A `Proved` result covers this model only: one refund and at most two failures. It does not yet cover a payment still in flight, a tool with no idempotency key and no lookup, or facts that change after approval.
+
+## Run the demo
+
+```sh
+blood build web --target wasm32-unknown-unknown --emit cdylib --release -o web/gate.wasm
+python3 -m http.server 8137 --bind 127.0.0.1 --directory web
+```
+
+Open <http://127.0.0.1:8137>. Two agents get the same refund while you kill the server, drop the bank's reply, approve late or trigger a retry storm. Below that, the bug map shows every situation the rules allow, up to a double payment, with the verdict and shortest path from the checker. The `web` folder needs only a static file host once `gate.wasm` is built.
+
+The retry storm injects three failures. The checker explores at most two, so the storm is a demonstration and not part of the proof.
 
 ## Check the toolchain
 

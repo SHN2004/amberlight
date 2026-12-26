@@ -1,0 +1,6 @@
+// The browser demo. Blood makes every state change; JavaScript only draws what it is given.
+Package {
+    name: "web"
+    deps: [Dep { name: "core" }, Dep { name: "checker" }]
+    ffi: Ffi { symbols: ["gate_*"] }
+}

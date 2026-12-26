@@ -1,0 +1,25 @@
+namespace web
+
+/// Copies `text` out and returns its length, or 0 if it does not fit.
+fn write_text(mut out: [u8], text: str) -> u32 {
+    let data: [u8] = text
+    if data.len() > out.len() { return 0 }
+    for i in 0..data.len() { out[i] = data[i] }
+    data.len().to_u32()
+}
+
+/// Writes a crash test's frames as JSON. Returns 0 for an unknown button.
+@export("gate_run")
+pub fn export_run(mut out: [u8], button: u32, protected: u32) -> u32 {
+    let .Some(plan) = scenario(button) else { return 0 }
+    let config = if protected != 0 { core.protected() } else { core.plain() }
+    write_text(mut out, std.json.encode(run(plan, config)))
+}
+
+/// Writes the map for one of `checker.cases()` as JSON. Returns 0 for an unknown case.
+@export("gate_map")
+pub fn export_map(mut out: [u8], index: u32) -> u32 {
+    let cases = checker.cases()
+    if index.to_u64() >= cases.len() { return 0 }
+    write_text(mut out, std.json.encode(draw_map(cases[index.to_u64()].config)))
+}

@@ -1,0 +1,46 @@
+namespace web
+
+/// Times the customer was paid by the end of a scenario.
+fn total(button: u32, config: core.Config) -> u32 {
+    let .Some(plan) = scenario(button) else { return 99 }
+    let frames = run(plan, config)
+    let last = frames[frames.len() - 1]
+    assert last.phase == "Phase.Done"
+    last.agent_payments + last.hand_payments
+}
+
+fn faults(button: u32, config: core.Config) -> u64 {
+    let .Some(plan) = scenario(button) else { return 99 }
+    let count: u64 = 0
+    for f in run(plan, config) { if f.fault { count += 1 } }
+    count
+}
+
+test "every button pays what the handoff table says" {
+    let plain: Vec<u32> = [1, 2, 2, 2, 4]
+    for button in 0..5u32 {
+        assert total(button, core.plain()) == plain[button.to_u64()]
+        assert total(button, core.protected()) == 1
+    }
+}
+
+test "every scenario injects all of its failures" {
+    let expected: Vec<u64> = [0, 1, 1, 1, 3]
+    for button in 0..5u32 {
+        assert faults(button, core.plain()) == expected[button.to_u64()]
+        assert faults(button, core.protected()) == expected[button.to_u64()]
+    }
+}
+
+test "the maps match the checker" {
+    let steps: Vec<u64> = [0, 5, 4, 4, 4]
+    let cases = checker.cases()
+    for i in 0..cases.len() {
+        let map = draw_map(cases[i].config)
+        assert map.path.len() == steps[i]
+        assert map.proved == (i == 0)
+        if i == 0 { assert map.dots.len() == 27 } else {
+            assert map.dots[map.path[map.path.len() - 1].to].overpaid
+        }
+    }
+}

@@ -1,0 +1,90 @@
+namespace web
+
+/// One thing that happened, ready to draw.
+@derive(std.Json)
+struct Frame {
+    event: str,
+    text: str,
+    /// What the event means for the customer, or empty.
+    note: str,
+    phase: str,
+    fault: bool,
+    agent_payments: u32,
+    hand_payments: u32,
+}
+
+/// A failure to inject, and how many times.
+@derive(Copy)
+struct Scenario { fault: core.Event, times: u32 }
+
+/// The page's buttons, in order.
+fn scenario(button: u32) -> Option<Scenario> {
+    match button {
+        0 => .Some(Scenario { fault: .Crash, times: 0 }),
+        1 => .Some(Scenario { fault: .Crash, times: 1 }),
+        2 => .Some(Scenario { fault: .PayLost, times: 1 }),
+        3 => .Some(Scenario { fault: .PaidByHand, times: 1 }),
+        4 => .Some(Scenario { fault: .Repeat, times: 3 }),
+        _ => .None,
+    }
+}
+
+/// The scenario's failure as soon as the rules allow it, otherwise the agent's own next move.
+fn next_event(s: core.State, config: core.Config, plan: Scenario, injected: u32) -> Option<core.Event> {
+    // A crash is possible almost anywhere. The one that hurts is after the money has left.
+    let ready = plan.fault != core.Event.Crash || s.phase == core.Phase.Sent
+    if injected < plan.times && ready && core.step(s, plan.fault, config) is .Some(_) {
+        return .Some(plan.fault)
+    }
+    for event in core.events() {
+        if !core.is_fault(event) && core.step(s, event, config) is .Some(_) { return .Some(event) }
+    }
+    .None
+}
+
+fn paid(s: core.State) -> u32 { s.agent_payments + s.hand_payments }
+
+fn meaning(from: core.State, event: core.Event, to: core.State) -> str {
+    if paid(to) > paid(from) {
+        let n = paid(to)
+        let times = if n == 2 { "twice" } else { "$n times" }
+        return if n > 1 { "The customer has now been paid $times." } else { "" }
+    }
+    match event {
+        .Repeat => "It already handled this request, so nothing is paid.",
+        .Approve => if to.phase == core.Phase.Done {
+            "It checks the order again, sees the refund was already paid, and stops."
+        } else { "" },
+        .AskBank => if to.phase == core.Phase.Done {
+            "The bank says yes, so it does not pay again."
+        } else { "The bank says no, so it is safe to pay." },
+        .Restart => if to.phase == core.Phase.Check {
+            "It finds its note, so it knows a payment may have gone out."
+        } else if paid(to) > 0 {
+            "It wrote nothing down, so it does not know it already paid."
+        } else { "" },
+        _ => "",
+    }
+}
+
+/// Runs one button's scenario from start to finish.
+fn run(plan: Scenario, config: core.Config) -> Vec<Frame> {
+    let frames: Vec<Frame> = []
+    let s = core.start(plan.times)
+    let injected: u32 = 0
+    while next_event(s, config, plan, injected) is .Some(event) {
+        let .Some(next) = core.step(s, event, config) else { break }
+        if core.is_fault(event) { injected += 1 }
+        frames.push(Frame {
+            event: "$event",
+            text: core.explain(event),
+            note: meaning(s, event, next.state),
+            phase: "${next.state.phase}",
+            fault: core.is_fault(event),
+            agent_payments: next.state.agent_payments,
+            hand_payments: next.state.hand_payments,
+        })
+        s = next.state
+    }
+    frames
+}

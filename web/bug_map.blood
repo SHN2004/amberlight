@@ -1,0 +1,70 @@
+namespace web
+
+/// One situation the rules allow.
+@derive(std.Json)
+struct Dot { phase: str, agent_payments: u32, hand_payments: u32, overpaid: bool }
+
+/// A move between two situations, by index.
+@derive(Copy, std.Json)
+struct Link { from: u64, to: u64 }
+
+/// One step of the shortest path to a double payment, and the situation it leads to.
+@derive(std.Json)
+struct Hop { text: str, to: u64 }
+
+@derive(std.Json)
+struct Map {
+    /// The checker's own verdict. False with an empty `path` means undecided.
+    proved: bool,
+    faults: u32,
+    dots: Vec<Dot>,
+    links: Vec<Link>,
+    path: Vec<Hop>,
+}
+
+fn index_of(states: [core.State], s: core.State) -> Option<u64> {
+    for i in 0..states.len() { if states[i] == s { return .Some(i) } }
+    .None
+}
+
+/// Every situation `config` allows, nearest first. The checker supplies the verdict and the path.
+fn draw_map(config: core.Config) -> Map {
+    let states: Vec<core.State> = [core.start(checker.FAULTS)]
+    let links: Vec<Link> = []
+    let at: u64 = 0
+    while at < states.len() {
+        let s = states[at]
+        // Like the checker, look no further once the customer has been paid twice.
+        if !checker.overpaid(s) {
+            for event in core.events() {
+                if core.step(s, event, config) is .Some(next) {
+                    let to = index_of(states, next.state) ?? states.len()
+                    if to == states.len() { states.push(next.state) }
+                    links.push(Link { from: at, to })
+                }
+            }
+        }
+        at += 1
+    }
+    let path: Vec<Hop> = []
+    let verdict = checker.check(config, checker.FAULTS)
+    if verdict is checker.Verdict.Violated(steps) {
+        let s = core.start(checker.FAULTS)
+        for event in steps {
+            let .Some(next) = core.step(s, event, config) else { break }
+            let .Some(to) = index_of(states, next.state) else { break }
+            path.push(Hop { text: core.explain(event), to })
+            s = next.state
+        }
+    }
+    let dots: Vec<Dot> = []
+    for s in states {
+        dots.push(Dot {
+            phase: "${s.phase}",
+            agent_payments: s.agent_payments,
+            hand_payments: s.hand_payments,
+            overpaid: checker.overpaid(s),
+        })
+    }
+    Map { proved: verdict is checker.Verdict.Proved { .. }, faults: checker.FAULTS, dots, links, path }
+}
