@@ -172,9 +172,13 @@ pub fn step(state: State, event: Event, config: Config) -> Option<Step> {
             _ => .None,
         },
         .Ready => match event {
-            .SaveNote => if config.note {
+            .SaveNote => if !config.note {
+                .None
+            } else if config.fresh && s.hand_payments > 0 {
+                to(s, .Done, .Nothing)
+            } else {
                 to(State { note: true, ..s }, .Noted, .SaveNote)
-            } else { .None },
+            },
             .Pay => if config.note { .None } else { pay(s, config, .Sent) },
             .PayLost => if config.note { .None } else { pay(s, config, .Quiet) },
             .PayDelayed => if config.note { .None } else { delay(s, config) },

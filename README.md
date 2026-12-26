@@ -33,7 +33,7 @@ blood run checker.main
 
 The second command prints the verdict for the protected agent, then the shortest path to a double payment with each protection turned off. After that come payments that are delayed and arrive later, for tools with and without an idempotency key.
 
-A `Proved` result covers this model only: one refund and at most two failures. It does not yet cover an order that changes between the last check and the payment, or a request that is denied, cancelled or expired.
+The checker prints `Proved` when it has explored every situation. That covers this model only: one refund and at most two failures. It does not yet cover an order that changes between the last check and the payment, or a request that is denied, cancelled or expired.
 
 ## Crash it
 
@@ -50,8 +50,9 @@ sh bank/kill_test.sh          # kill the real process at every system call; need
 
 Known limits:
 
-- Damage to the very last record looks the same as a half-written one, so it is dropped. Damage anywhere earlier stops the program.
-- After a crash between approval and the note, the order is not checked again before paying.
+- A complete line that fails its checksum stops the program. If the disk damages the very last line break, that record looks half written and is dropped, which can lead to a second payment when the tool has no idempotency key.
+- The order is checked at approval and again just before the note is saved. A payment made by someone else between that last check and the agent's own payment is not noticed.
+- A tool that cannot be asked about past payments gets neither check.
 - Delayed payments are covered by the simulated tests, not by the kill test.
 
 ## Run the demo
@@ -63,7 +64,7 @@ python3 -m http.server 8137 --bind 127.0.0.1 --directory web
 
 Open <http://127.0.0.1:8137>. Two agents get the same refund while you kill the server, drop the bank's reply, approve late or trigger a retry storm. Below that, the bug map shows every situation the rules allow, up to a double payment, with the verdict and shortest path from the checker. The `web` folder needs only a static file host once `gate.wasm` is built.
 
-The retry storm injects three failures. The checker explores at most two, so the storm is a demonstration and not part of the proof.
+The retry storm injects three failures. The checker explores at most two, so the storm is a demonstration and not part of the bounded check.
 
 ## Check the toolchain
 

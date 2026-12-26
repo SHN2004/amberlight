@@ -12,7 +12,7 @@ pub struct Record {
     pub amount: u64 = 0,
 }
 
-/// A damaged record with good ones after it. A crash cannot cause that, so nobody should guess.
+/// A complete line that does not match its checksum. A crash cannot cause that, so nobody should guess.
 @derive(Copy, Eq, Show)
 pub struct Damaged { pub line: u64 }
 
@@ -38,24 +38,21 @@ fn decode(line: str) -> Option<Record> {
 
 struct Parsed { records: Vec<Record>, good_bytes: u64 }
 
-/// Reads whole records. A half-written last record is left out: nothing was done on its strength,
-/// because `append` syncs before it returns.
+/// Reads whole records. A last line with no line break was half written and is left out: nothing was
+/// done on its strength, because `append` syncs before it returns.
 fn parse(bytes: [u8]) -> Parsed fails { Damaged } {
     let records: Vec<Record> = []
     let good_bytes: u64 = 0
     let line: u64 = 0
-    let bad: u64 = 0
     let start: u64 = 0
     for i in 0..bytes.len() {
         if bytes[i] != 10 { continue }
         line += 1
         let text = std.text.from_utf8_lossy(bytes[start..i])
         start = i + 1
-        if decode(text) is .Some(r) {
-            if bad != 0 { fail Damaged { line: bad } }
-            records.push(r.clone())
-            good_bytes = start
-        } else if bad == 0 { bad = line }
+        let .Some(r) = decode(text) else { fail Damaged { line } }
+        records.push(r.clone())
+        good_bytes = start
     }
     Parsed { records, good_bytes }
 }

@@ -8,6 +8,8 @@ struct Books {
     paid: u64,
     travelling: u64,
     keyed: bool,
+    /// It cannot be asked about past payments.
+    blind: bool,
     /// What the next payment meets, then 0. Randomness, or 0 to always answer.
     trouble: Trouble,
     noise: u64,
@@ -30,7 +32,7 @@ layer World.Memory(): World {
 
 fn fresh(tool: core.Tool, trouble: Trouble, noise: u64) -> Books {
     Books {
-        paid: 0, travelling: 0, keyed: tool == core.Tool.Keyed, trouble, noise,
+        paid: 0, travelling: 0, keyed: tool == core.Tool.Keyed, blind: tool == core.Tool.Blind, trouble, noise,
         delays: tool != core.Tool.Final,
     }
 }
@@ -65,6 +67,7 @@ layer SimBank: Bank needs { World } {
     }
     fn refunded(_order: str) -> bool fails { NoReply } {
         let b = World.get()
+        if b.blind { fail NoReply {} }
         let silent = b.noise != 0 && roll(mut b, 5) == 0
         World.set(b)
         if silent { fail NoReply {} }
@@ -144,7 +147,7 @@ test "the sweep catches an agent that pays before writing it down" {
 /// Several lives in a row, each ended at a random disk operation by a kill or a power loss, with a
 /// bank that loses replies. `blood test --seed N` replays a failure.
 test "random crashes during recovery end in at most one payment" (seed: u64) {
-    let dice = Books { noise: seed * 2 + 1, ..fresh(.Final, .None, 0) }
+    let dice = Books { noise: seed | 1, ..fresh(.Final, .None, 0) }
     for _ in 0..40 {
         let tool = match roll(mut dice, 4) { 0 => core.Tool.Final, 1 => core.Tool.Keyed, 2 => core.Tool.Unsure, _ => core.Tool.Blind }
         let config = config_for(tool)
@@ -196,5 +199,38 @@ test "a refund already paid by hand is not paid again" {
         World.set(Books { paid: 1, ..fresh(.Final, .None, 0) })
         assert live(core.protected())? == core.Phase.Done
         assert World.get().paid == 1
+    }
+}
+
+test "two requests for one order pay once" {
+    provide { World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank } {
+        std.sys.Fs.make_dir_all("/gate")?
+        let config = core.protected()
+        let log = Log.open("/gate/log")?
+        defer log.close()
+        let other = Request { id: "refund-43", ..request() }
+        open(mut log, request())?
+        open(mut log, other)?
+        approve(mut log, request(), config)?
+        approve(mut log, other, config)?
+        assert settle(mut log, request(), config)? == core.Phase.Done
+        assert settle(mut log, other, config)? == core.Phase.Done
+        assert World.get().paid == 1
+    }
+}
+
+layer ClosedBank: Bank {
+    fn pay(_key: str, _order: str, _amount: u64) fails { NoReply } { fail NoReply {} }
+    fn refunded(_order: str) -> bool fails { NoReply } { false }
+}
+
+test "a bank that never takes the payment does not keep the agent busy forever" {
+    provide { std.sim.SimDisk, std.sys.SimFs, ClosedBank } {
+        std.sys.Fs.make_dir_all("/gate")?
+        let gave_up = try { let _ = live(core.protected())?; false } catch {
+            NoReply {} => true,
+            std.sys.IoError { .. } | Damaged { .. } | Mismatch {} => false,
+        }
+        assert gave_up
     }
 }

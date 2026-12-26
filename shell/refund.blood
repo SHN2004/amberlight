@@ -48,26 +48,40 @@ pub fn open(mut log: Log, req: Request) needs { std.sys.Fs } fails { std.sys.IoE
     log.append(Record { id: req.id.clone(), mark: .Opened, order: req.order.clone(), amount: req.amount })?
 }
 
+/// Whether the order needs no refund any more. A tool with no way to ask cannot tell.
+fn already_paid(req: Request, config: core.Config) -> bool needs { Bank } fails { NoReply } {
+    if config.tool == core.Tool.Blind { return false }
+    Bank.refunded(req.order)?
+}
+
 /// Applies a person's approval after checking the order again.
 pub fn approve(mut log: Log, req: Request, config: core.Config) needs { std.sys.Fs, Bank } fails { std.sys.IoError, NoReply } {
     let s = state_of(log.records, req.id)
     if s.phase != core.Phase.Ask { return }
-    if Bank.refunded(req.order)? { s.hand_payments = 1 }
+    if already_paid(req, config)? { s.hand_payments = 1 }
     if core.step(s, .Approve, config) is .Some(next) {
         log.append(mark(req.id, if next.state.phase == core.Phase.Done { .Done } else { .Approved }))?
     }
 }
 
+/// Payments to send in one call before leaving the rest for later.
+const TRIES: u32 = 3
+
 /// Carries an approved refund to its end, from wherever the log says it stopped. `NoReply` means
-/// the bank could not be asked: nothing is lost, and calling again continues.
+/// the bank is not answering: nothing is lost, and calling again continues.
 pub fn settle(mut log: Log, req: Request, config: core.Config) -> core.Phase needs { std.sys.Fs, Bank } fails { std.sys.IoError, NoReply } {
     let s = state_of(log.records, req.id)
     if s.phase == core.Phase.Ask { return s.phase }
+    let sent: u32 = 0
     while core.next_move(s, config) is .Some(event) {
+        // The approval may be old by now, so look once more just before committing to pay.
+        if event == core.Event.SaveNote && already_paid(req, config)? { s.hand_payments = 1 }
         let .Some(planned) = core.step(s, event, config) else { break }
         let next = planned
         match planned.action {
             .SendPayment => {
+                if sent == TRIES { fail NoReply {} }
+                sent += 1
                 let answered = try { Bank.pay(req.id, req.order, req.amount)?; true } catch { NoReply {} => false }
                 if !answered {
                     let .Some(unsure) = core.step(s, .PayLost, config) else { break }

@@ -10,8 +10,15 @@ test "a log cut at any byte keeps every whole record and nothing else" {
     }
 }
 
-test "damage before a good record is refused" {
-    let second = encode(mark("a", .Noted))
-    let refused = try { let _ = parse(std.bytes.of_str("12 {}\n$second"))?; false } catch { Damaged { line } => line == 1 }
-    assert refused
+test "one changed bit anywhere but the last line break is refused" {
+    let first = encode(mark("a", .Noted))
+    let all = std.bytes.of_str("$first${encode(mark("a", .Done))}")
+    for at in 0..all.len() - 1 {
+        for bit in 0..8u32 {
+            let bytes: Vec<u8> = []
+            for i in 0..all.len() { bytes.push(if i == at { all[i] ^ ((1u32 << bit).to_u8()) } else { all[i] }) }
+            let refused = try { let _ = parse(bytes)?; false } catch { Damaged { .. } => true }
+            assert refused
+        }
+    }
 }
