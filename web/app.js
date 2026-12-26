@@ -46,16 +46,16 @@ async function load() {
 
 const TESTS = [
   ["No failure", "Nothing breaks, so both agents pay once. Now break something."],
-  ["Kill the server", "The server dies right after the money leaves. The plain agent wakes up with no memory and pays again. The protected agent finds its note and asks the bank first."],
-  ["Drop the bank’s reply", "The payment works, but the bank’s answer never arrives. The plain agent takes silence as failure and pays again. The protected agent asks the bank."],
-  ["Approve 3 days late", "While the approval waits, a colleague pays the refund by hand. The plain agent trusts the old approval and pays anyway. The protected agent checks the order again."],
-  ["Retry storm", "The same request arrives three more times. The plain agent pays every time. The protected agent recognises it and pays once."],
+  ["Kill the server", "The server dies right after the money leaves. The agent without a harness wakes up with no memory and pays again. The harness kept a note, so the other agent asks the bank first."],
+  ["Drop the bank’s reply", "The payment works, but the bank’s answer never arrives. Without a harness, the agent takes silence as failure and pays again. The harness makes it ask the bank."],
+  ["Approve 3 days late", "While the approval waits, a colleague pays the refund by hand. Without a harness, the agent trusts the old approval and pays anyway. The harness checks the order again."],
+  ["Retry storm", "The same request arrives three more times. Without a harness, the agent pays every time. The harness recognises the repeat and pays once."],
 ];
 const HITS = { Crash: "Server killed", PayLost: "The bank’s reply is lost", Repeat: "The same request again", PaidByHand: "A colleague pays by hand" };
 
 class Lane {
-  constructor(name, side, liquid) {
-    Object.assign(this, { side, liquid });
+  constructor(name, side, clerks) {
+    Object.assign(this, { side, clerks });
     this.root = document.querySelector(`[data-lane=${name}]`);
     this.events = $(`${name}-events`);
     this.total = el("p", { className: "total" });
@@ -67,6 +67,7 @@ class Lane {
   reset() {
     this.root.classList.remove("hit", "down", "over", "end");
     this.paid = 0;
+    this.noted = false;
     this.total.textContent = money(0);
     this.events.replaceChildren();
     this.now.textContent = "";
@@ -77,27 +78,35 @@ class Lane {
     if (frame.fault) {
       void this.root.offsetWidth; // restarts the jolt when failures come back to back
       classList.add("hit");
-      this.liquid?.fail(this.side);
     }
-    const down = frame.phase === "Down";
-    classList.toggle("down", down);
-    if (this.liquid) this.liquid.wanted[this.side] = down ? 0 : 1;
+    classList.toggle("down", frame.phase === "Down");
 
     const paid = frame.agent_payments + frame.hand_payments;
     this.now.textContent = frame.fault ? HITS[frame.event] : frame.text;
     const row = el("li", { className: frame.fault ? "fault" : "" }, el("span", { textContent: frame.text }));
     if (paid > this.paid) {
       const extra = paid > 1;
-      this.liquid?.pour(this.side, extra);
       row.append(el("span", { className: extra ? "paid extra" : "paid", textContent: "+" + money(1) }));
     }
     if (frame.note) row.append(el("small", { textContent: frame.note }));
     this.events.append(row);
+    if (this.clerks) this.perform(frame, paid);
     this.paid = paid;
     this.total.textContent = money(paid);
     classList.toggle("over", paid > 1);
   }
+  /** Acts the event out. The note survives a crash; whatever was only in the clerk's head does not. */
+  perform({ event, fault }, paid) {
+    const { clerks, side } = this;
+    if (event === "Restart") clerks.rise(side, { face: 0, look: this.noted ? 1 : 0, turn: this.noted ? -.75 : 0 });
+    else if (event === "SaveNote") { this.noted = true; clerks.act(side, { card: 1, stamp: 1, look: .8, turn: -.7 }); }
+    else if (event === "AskBank") clerks.act(side, { face: 1, look: .5, turn: -.3 });
+    else clerks.act(side, { stamp: 0, look: 0, turn: 0 });
+    if (fault && event !== "PaidByHand") clerks.fail(side, event === "Crash");
+    if (paid > this.paid) clerks.pay(side, paid > 1, event === "PaidByHand");
+  }
   finish() {
+    this.clerks?.act(this.side, { stamp: 0, look: 0, turn: 0 });
     this.root.classList.remove("hit");
     this.root.classList.add("end");
     this.now.textContent = this.paid > 1
@@ -115,7 +124,7 @@ async function crashTest(ask, lanes, index) {
   press($("tests"), index);
   if (index) $("tests").children[1].classList.remove("next");
   $("why").textContent = TESTS[index][1];
-  lanes[0].liquid?.clear();
+  lanes[0].clerks?.clear();
   lanes.forEach((lane) => lane.reset());
   await wait(350);
   for (let i = 0; i < Math.max(runs[0].length, runs[1].length); i++) {
@@ -125,7 +134,7 @@ async function crashTest(ask, lanes, index) {
       else if (runs[k].length === i) lane.finish();
     });
     const shown = runs.map((r) => r[i]).filter(Boolean);
-    await wait(shown.some((f) => f.fault) ? 1500 : shown.some((f) => f.event === "Pay") ? 1700 : 850);
+    await wait(shown.some((f) => f.fault) ? 1900 : shown.some((f) => ["Pay", "Restart"].includes(f.event)) ? 1700 : 850);
   }
   if (mine === turn) lanes.forEach((lane) => lane.finish());
 }
@@ -259,9 +268,9 @@ function showBug(ask, index) {
 // ---- Start ----
 
 load().then(({ ask, blood }) => {
-  let liquid = null;
-  try { liquid = Liquid.start($("liquid"), blood, still); } catch (error) { console.error(error); }
-  const lanes = [new Lane("plain", 0, liquid), new Lane("protected", 1, liquid)];
+  let clerks = null;
+  try { clerks = Clerks.start($("scene"), blood, still); } catch (error) { console.error(error); }
+  const lanes = [new Lane("plain", 0, clerks), new Lane("protected", 1, clerks)];
   $("tests").append(...TESTS.map(([name], i) => el("button", { type: "button", textContent: name, onclick: () => crashTest(ask, lanes, i) })));
   $("tests").children[1].classList.add("next"); // the one to try first
   $("bugs").append(...BUGS.map((name, i) => el("button", { type: "button", textContent: name, onclick: () => showBug(ask, i) })));

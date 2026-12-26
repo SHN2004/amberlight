@@ -4,28 +4,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<meta name="description" content="Crash two AI agents halfway through a refund and see which one pays the customer twice.">
+<meta name="description" content="Crash two AI agents halfway through a refund. Only the one inside the blood-gate harness pays once.">
 <title>blood-gate: crash an AI agent mid-refund</title>
 <link rel="preload" href="font/rozha-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
-<script src="liquid.js" defer></script>
+<script src="clerks.js" defer></script>
 <script src="app.js" defer></script>
 </head>
 <body>
 <main>
 <section class="hall" aria-labelledby="title">
   <div class="tank">
-    <canvas id="liquid" aria-hidden="true"></canvas>
+    <canvas id="scene" aria-hidden="true"></canvas>
     <header>
       <h1 id="title">Crash an AI agent <span class="whole">mid-refund</span></h1>
-      <p class="intro">Two agents owe the same customer one ₹2,000 refund. Each glass holds exactly that much.</p>
+      <p class="intro">Two AI agents owe the same customer one ₹2,000 refund. Only one runs inside the <span class="whole">blood-gate</span> harness.</p>
     </header>
+    <div id="room" class="room"></div>
     <div id="lanes" class="lanes">
       <article class="lane" data-lane="plain" aria-labelledby="plain-name">
-        <h2 id="plain-name">Plain agent</h2>
+        <h2 id="plain-name">Without a harness</h2>
       </article>
       <article class="lane" data-lane="protected" aria-labelledby="protected-name">
-        <h2 id="protected-name">Protected agent</h2>
+        <h2 id="protected-name">With the harness</h2>
       </article>
     </div>
   </div>
@@ -37,14 +38,14 @@
   <h2 id="log-title">What just happened</h2>
   <p id="why" class="why" aria-live="polite"></p>
   <div class="logs">
-    <div><h3>Plain agent</h3><ol id="plain-events" class="events"></ol></div>
-    <div><h3>Protected agent</h3><ol id="protected-events" class="events"></ol></div>
+    <div><h3>Without a harness</h3><ol id="plain-events" class="events"></ol></div>
+    <div><h3>With the harness</h3><ol id="protected-events" class="events"></ol></div>
   </div>
 </section>
 
 <section class="map" aria-labelledby="map-title">
   <h2 id="map-title">Every way it can go wrong</h2>
-  <p class="intro">Each dot is a situation the agent can end up in, with up to two failures along the way. Remove a protection and the checker finds the shortest route to paying twice.</p>
+  <p class="intro">Each dot is a situation the agent can end up in, with up to two failures along the way. Take one protection out of the harness and the checker finds the shortest route to paying twice.</p>
   <div id="bugs" class="bugs" role="group" aria-label="Choose what to remove"></div>
   <p id="verdict" class="verdict" aria-live="polite"></p>
   <div class="replay">

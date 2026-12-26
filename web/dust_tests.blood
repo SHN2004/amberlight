@@ -1,0 +1,20 @@
+namespace web
+
+test "a clerk falls to dust and comes back exactly, and the other one never moves" {
+    let up = Stage {
+        columns: 100, gap_x: 6.0, gap_y: 6.0, floor: 420.0, away: 150.0, size: 100.0,
+        left_down: false, right_down: false, x: -999.0, y: 0.0, move_x: 0.0, move_y: 0.0,
+    }
+    let dust: Vec<Speck> = []
+    for _ in 0..7000 { dust.push(Speck.default()) }
+    blast(mut dust, up, false, 0.05)
+    drift(mut dust, Stage { left_down: true, ..up }, 600)
+    for i in 0..7000u64 {
+        let p = dust[i]
+        if i % 100 >= 50 { assert p.dx == 0.0 && p.dy == 0.0; continue }
+        let y = (i / 100).to_f32() * 6.0 + p.dy
+        assert y <= 420.0 && y > 370.0
+    }
+    drift(mut dust, up, 1500)
+    for p in dust { assert p.dx == 0.0 && p.dy == 0.0 }
+}

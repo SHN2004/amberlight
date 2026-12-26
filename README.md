@@ -31,7 +31,7 @@ blood test
 blood run checker.main
 ```
 
-The second command prints the verdict for the protected agent, then the shortest path to a double payment with each protection turned off. After that come payments that are delayed and arrive later, for tools with and without an idempotency key.
+The second command prints the verdict for an agent inside the harness, then the shortest path to a double payment with each protection turned off. After that come payments that are delayed and arrive later, for tools with and without an idempotency key.
 
 The checker prints `Proved` when it has explored every situation. That covers this model only: one refund and at most two failures. It does not yet cover an order that changes between the last check and the payment, or a request that is denied, cancelled or expired.
 
@@ -64,7 +64,7 @@ python3 -m http.server 8137 --bind 127.0.0.1 --directory web
 
 Open <http://127.0.0.1:8137>. Two agents get the same refund while you kill the server, drop the bank's reply, approve late or trigger a retry storm. Below that, the bug map shows every situation the rules allow, up to a double payment, with the verdict and shortest path from the checker. The `web` folder needs only a static file host once `gate.wasm` is built.
 
-The money is drawn as a liquid. `web/liquid.blood` moves it and WebGL2 draws it. It is only an illustration: `core.step` decides when a payment happens, and each payment pours one glass. Without WebGL2 the page still shows the totals and events.
+The two clerks are thousands of dots. `web/dust.blood` moves them and WebGL2 draws them. They are only an illustration: `core.step` decides what each agent does, and the page acts it out. Without WebGL2 the page still shows the totals and events.
 
 The retry storm injects three failures. The checker explores at most two, so the storm is a demonstration and not part of the bounded check.
 

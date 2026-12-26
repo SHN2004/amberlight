@@ -1,0 +1,98 @@
+namespace web
+
+// The dots that draw the two clerks. They only illustrate: `core` decides what the agents do.
+// Dots sit on a grid. Each one remembers how far it has been knocked from its place, in pixels.
+
+@derive(Copy, Default)
+@repr(C)
+pub struct Speck { dx: f32, dy: f32, vx: f32, vy: f32 }
+
+/// The grid, and what is happening to it. y points down.
+@derive(Copy)
+struct Stage {
+    columns: u64,
+    gap_x: f32, gap_y: f32,
+    /// Where fallen dust lies.
+    floor: f32,
+    /// How far each clerk stands from the middle of the page, and its size.
+    away: f32, size: f32,
+    /// Whether the clerk on that side is dust.
+    left_down: bool, right_down: bool,
+    /// The pointer, and how far it just moved.
+    x: f32, y: f32, move_x: f32, move_y: f32,
+}
+
+fn finite(x: f32) -> bool { x - x == 0.0 }
+
+/// From -1 to 1, always the same for one dot.
+fn chance(i: u64, salt: u64) -> f32 {
+    (std.rand.splitmix_word(i, salt) % 2048).to_f32() / 1024.0 - 1.0
+}
+
+fn middle(s: Stage) -> f32 { s.columns.to_f32() * s.gap_x * 0.5 }
+
+/// Knocks the dots on one side outward from the clerk's chest.
+fn blast(mut dust: [Speck], s: Stage, right: bool, force: f32) {
+    if s.columns == 0 { return }
+    let center = middle(s) + if right { s.away } else { -s.away }
+    let chest = s.floor - s.size
+    for i in 0..dust.len() {
+        let x = (i % s.columns).to_f32() * s.gap_x
+        if (x >= middle(s)) != right { continue }
+        let y = (i / s.columns).to_f32() * s.gap_y
+        let dx = (x - center) / s.size
+        let dy = (y - chest) / s.size
+        let push = force * s.size / (0.35f32 + dx * dx + dy * dy)
+        let speck = dust[i]
+        speck.vx += (dx + 0.5 * chance(i, 1)) * push
+        speck.vy += (dy - 0.25 + 0.5 * chance(i, 2)) * push
+        dust[i] = speck
+    }
+}
+
+/// Dust falls into a heap. Otherwise a spring brings each dot home at its own pace.
+fn drift(mut dust: [Speck], s: Stage, ticks: u32) {
+    if s.columns == 0 { return }
+    let half = middle(s)
+    let stirred = s.move_x != 0.0 || s.move_y != 0.0
+    for i in 0..dust.len() {
+        let p = dust[i]
+        let x = (i % s.columns).to_f32() * s.gap_x
+        let right = x >= half
+        let down = if right { s.right_down } else { s.left_down }
+        let resting = p.dx == 0.0 && p.dy == 0.0 && p.vx == 0.0 && p.vy == 0.0
+        if resting && !down && !stirred { continue }
+        let y = (i / s.columns).to_f32() * s.gap_y
+        if stirred {
+            let ax = x + p.dx - s.x
+            let ay = y + p.dy - s.y
+            let near = 1.0f32 - (ax * ax + ay * ay) / 4900.0
+            if near > 0.0 {
+                p.vx += std.f32.clamp(s.move_x, -40.0, 40.0) * near * 0.10
+                p.vy += std.f32.clamp(s.move_y, -40.0, 40.0) * near * 0.10
+            }
+        }
+        let pace = 0.7f32 + 0.3 * chance(i, 3)
+        for _ in 0..ticks {
+            if down {
+                p.vx *= 0.985
+                p.vy = p.vy * 0.985 + 0.16
+                p.dx += p.vx
+                p.dy += p.vy
+                let off = (x + p.dx - half - if right { s.away } else { -s.away }) / s.size
+                let share = 0.5f32 + 0.5 * chance(i, 4)
+                let ground = s.floor - s.size * 0.42 * share / (1.0f32 + 2.2 * off * off)
+                if y + p.dy > ground { p.dy = ground - y; p.vx *= 0.8; p.vy = 0.0 }
+            } else {
+                p.vx = p.vx * 0.86 - p.dx * 0.011 * pace
+                p.vy = p.vy * 0.86 - p.dy * 0.011 * pace
+                p.dx += p.vx
+                p.dy += p.vy
+            }
+        }
+        if !down && std.f32.abs(p.dx) + std.f32.abs(p.dy) + std.f32.abs(p.vx) + std.f32.abs(p.vy) < 0.05 {
+            p = Speck.default()
+        }
+        dust[i] = p
+    }
+}
