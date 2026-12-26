@@ -1,0 +1,6 @@
+// A fake bank with fake money, for tests and for killing the real process.
+Package {
+    name: "bank"
+    entry: "bank.main"
+    deps: [Dep { name: "core" }, Dep { name: "shell", caps: [.Fs] }]
+}

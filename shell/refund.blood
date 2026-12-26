@@ -1,0 +1,91 @@
+namespace shell
+
+/// The bank did not answer, so nobody knows whether it acted.
+@derive(Copy, Eq, Show)
+pub struct NoReply {}
+
+/// The same id was used before with a different order or amount.
+@derive(Copy, Eq, Show)
+pub struct Mismatch {}
+
+/// The tool that moves the money.
+pub service Bank {
+    /// Pays `amount` for `order`. `key` is the same every time one refund is sent.
+    fn pay(key: str, order: str, amount: u64) fails { NoReply };
+    /// Whether anyone has refunded `order`.
+    fn refunded(order: str) -> bool fails { NoReply };
+}
+
+@derive(Eq)
+pub struct Request { pub id: str, pub order: str, pub amount: u64 }
+
+fn mark(id: str, mark: Mark) -> Record { Record { id: id.clone(), mark } }
+
+/// Where `id` stands according to the log alone, as a process that has just restarted.
+pub fn state_of(records: [Record], id: str) -> core.State {
+    let s = core.start(std.u32.MAX)
+    for r in records {
+        if r.id != id { continue }
+        s = match r.mark {
+            .Opened => s,
+            .Approved => core.State { phase: .Down, ..s },
+            .Noted => core.State { phase: .Down, note: true, ..s },
+            .Done => core.State { phase: .Done, ..s },
+            .NeedsPerson => core.State { phase: .NeedsPerson, ..s },
+        }
+    }
+    s
+}
+
+/// Records a request that waits for approval. Sending the same one again changes nothing.
+pub fn open(mut log: Log, req: Request) needs { std.sys.Fs } fails { std.sys.IoError, Mismatch } {
+    for r in log.records {
+        if r.id == req.id && r.mark == Mark.Opened {
+            if r.order != req.order || r.amount != req.amount { fail Mismatch {} }
+            return
+        }
+    }
+    log.append(Record { id: req.id.clone(), mark: .Opened, order: req.order.clone(), amount: req.amount })?
+}
+
+/// Applies a person's approval after checking the order again.
+pub fn approve(mut log: Log, req: Request, config: core.Config) needs { std.sys.Fs, Bank } fails { std.sys.IoError, NoReply } {
+    let s = state_of(log.records, req.id)
+    if s.phase != core.Phase.Ask { return }
+    if Bank.refunded(req.order)? { s.hand_payments = 1 }
+    if core.step(s, .Approve, config) is .Some(next) {
+        log.append(mark(req.id, if next.state.phase == core.Phase.Done { .Done } else { .Approved }))?
+    }
+}
+
+/// Carries an approved refund to its end, from wherever the log says it stopped. `NoReply` means
+/// the bank could not be asked: nothing is lost, and calling again continues.
+pub fn settle(mut log: Log, req: Request, config: core.Config) -> core.Phase needs { std.sys.Fs, Bank } fails { std.sys.IoError, NoReply } {
+    let s = state_of(log.records, req.id)
+    if s.phase == core.Phase.Ask { return s.phase }
+    while core.next_move(s, config) is .Some(event) {
+        let .Some(planned) = core.step(s, event, config) else { break }
+        let next = planned
+        match planned.action {
+            .SendPayment => {
+                let answered = try { Bank.pay(req.id, req.order, req.amount)?; true } catch { NoReply {} => false }
+                if !answered {
+                    let .Some(unsure) = core.step(s, .PayLost, config) else { break }
+                    next = unsure
+                }
+            },
+            .AskBank => {
+                // The bank's answer replaces whatever the agent believed.
+                let known = core.State { agent_payments: if Bank.refunded(req.order)? { 1 } else { 0 }, ..s }
+                let .Some(told) = core.step(known, event, config) else { break }
+                next = told
+            },
+            .SaveNote => log.append(mark(req.id, .Noted))?,
+            .Nothing | .SaveResult | .AskPerson => {},
+        }
+        s = next.state
+        if s.phase == core.Phase.Done { log.append(mark(req.id, .Done))? }
+        if s.phase == core.Phase.NeedsPerson { log.append(mark(req.id, .NeedsPerson))? }
+    }
+    s.phase
+}

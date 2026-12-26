@@ -38,11 +38,16 @@ fn pays_only_after_approval(edges: [Edge]) -> bool {
     true
 }
 
-/// Rule 3: from every situation, `Done` can still be reached.
+/// Whether the agent is finished: paid, not needed, or handed to a person.
+fn settled(s: core.State) -> bool {
+    s.phase == core.Phase.Done || s.phase == core.Phase.NeedsPerson
+}
+
+/// Rule 3: from every situation, the agent can still finish.
 fn can_always_finish(states: [core.State], edges: [Edge]) -> bool {
     let finishes: Set<core.State> = Set.new()
     for s in states {
-        if s.phase == core.Phase.Done { let _ = finishes.insert(s) }
+        if settled(s) { let _ = finishes.insert(s) }
     }
     let before: u64 = 0
     while finishes.len() > before {

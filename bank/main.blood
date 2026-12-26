@@ -1,0 +1,30 @@
+namespace bank
+
+/// `bank.main DIR`: refunds order 42 once, using `DIR/gate.log` and the fake bank's `DIR/books`.
+/// Run it again after a crash and it continues.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("usage: bank.main DIR")
+        return 2
+    }
+    try {
+        let phase = provide { FileBank(std.path.join(args[0], "books")) } { refund(std.path.join(args[0], "gate.log"))? }
+        std.sys.Stdio.write_out("refund-42: $phase\n")?
+        0
+    } catch {
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: ${kind.message()}"); 1 },
+        shell.Damaged { line } => { std.sys.Stdio.eprintln("the log is damaged at line $line"); 1 },
+        shell.NoReply {} => { std.sys.Stdio.eprintln("the bank did not answer; run this again"); 1 },
+        shell.Mismatch {} => { std.sys.Stdio.eprintln("refund-42 was requested with other details"); 1 },
+    }
+}
+
+fn refund(path: str) -> core.Phase needs { std.sys.Fs, shell.Bank } fails { std.sys.IoError, shell.Damaged, shell.NoReply, shell.Mismatch } {
+    let req = shell.Request { id: "refund-42", order: "42", amount: 2000 }
+    let log = shell.Log.open(path)?
+    defer log.close()
+    shell.open(mut log, req)?
+    shell.approve(mut log, req, core.protected())?
+    shell.settle(mut log, req, core.protected())?
+}

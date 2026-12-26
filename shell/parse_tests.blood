@@ -1,0 +1,17 @@
+namespace shell
+
+test "a log cut at any byte keeps every whole record and nothing else" {
+    let first = encode(Record { id: "a", mark: .Opened, order: "o\n1", amount: 2000 })
+    let second = encode(mark("a", .Noted))
+    let all = std.bytes.of_str("$first$second")
+    for cut in 0..all.len() + 1 {
+        let whole: u64 = if cut < first.len() { 0 } else if cut < all.len() { 1 } else { 2 }
+        assert parse(all[0..cut])?.records.len() == whole
+    }
+}
+
+test "damage before a good record is refused" {
+    let second = encode(mark("a", .Noted))
+    let refused = try { let _ = parse(std.bytes.of_str("12 {}\n$second"))?; false } catch { Damaged { line } => line == 1 }
+    assert refused
+}

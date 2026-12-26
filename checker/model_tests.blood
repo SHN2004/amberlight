@@ -27,3 +27,13 @@ test "rules 2 to 4 catch planted breaks" {
     assert !can_always_finish([ask, ready, unpaid], [Edge { from: ask, event: .Approve, to: unpaid }])
     assert !can_pay_once([ask, paid, unpaid])
 }
+
+test "trusting an unreliable \"not paid\" pays twice" {
+    assert path(delayed(.Final)) == [.Approve, .SaveNote, .PayDelayed, .AskBank, .Pay, .Lands]
+}
+
+test "a key, or stopping for a person, survives delayed payments" {
+    for tool in [core.Tool.Keyed, core.Tool.Unsure, core.Tool.Blind] {
+        assert check(delayed(tool), FAULTS) is Verdict.Proved { approval: true, finish: true, pays: true, .. }
+    }
+}

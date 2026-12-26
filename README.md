@@ -1,8 +1,10 @@
 # blood-gate
 
-A crash-safe harness for AI agent actions, written in [Blood](https://blood-lang.org). Early work: the rules, their checker and the browser demo are done; the durable log and MCP proxy are not built yet. It uses fake money only and is not a payment service.
+A crash-safe harness for AI agent actions, written in [Blood](https://blood-lang.org). Early work: the rules, their checker, the browser demo and the durable log are done; the MCP proxy is not built yet. It uses fake money only and is not a payment service.
 
-`core/rules.blood` holds one function, `core.step`, that decides what may happen next to a refund. The checker explores that same function, the browser demo runs it, and the proxy will too.
+> At most one payment, provided the tool accepts an idempotency key or can reliably report whether the action happened. Otherwise blood-gate stops and asks a person.
+
+`core/rules.blood` holds one function, `core.step`, that decides what may happen next to a refund. The checker explores that same function, the browser demo and the durable log run it, and the proxy will too.
 
 ## Set up
 
@@ -29,9 +31,28 @@ blood test
 blood run checker.main
 ```
 
-The second command prints the verdict for the protected agent, then the shortest path to a double payment with each protection turned off.
+The second command prints the verdict for the protected agent, then the shortest path to a double payment with each protection turned off. After that come payments that are delayed and arrive later, for tools with and without an idempotency key.
 
-A `Proved` result covers this model only: one refund and at most two failures. It does not yet cover a payment still in flight, a tool with no idempotency key and no lookup, or facts that change after approval.
+A `Proved` result covers this model only: one refund and at most two failures. It does not yet cover an order that changes between the last check and the payment, or a request that is denied, cancelled or expired.
+
+## Crash it
+
+`shell/` keeps an append-only log and syncs a note to disk before any payment is sent. After a crash it rebuilds its position from the log and continues.
+
+```sh
+blood test                    # includes a simulated power loss before and after every write and sync
+blood test --seeds 2000       # random crashes, including crashes during recovery
+blood test --seed 7           # replay one seed
+sh bank/kill_test.sh          # kill the real process at every system call; needs gdb
+```
+
+`bank/` is a fake bank whose books are a text file. The kill test counts the payments in it after each recovery.
+
+Known limits:
+
+- Damage to the very last record looks the same as a half-written one, so it is dropped. Damage anywhere earlier stops the program.
+- After a crash between approval and the note, the order is not checked again before paying.
+- Delayed payments are covered by the simulated tests, not by the kill test.
 
 ## Run the demo
 

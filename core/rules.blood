@@ -13,6 +13,8 @@ pub enum Phase {
     /// The agent restarted and must ask the bank before anything else.
     Check,
     Done,
+    /// Nobody can tell whether the payment happened, so the agent stopped and asked a person.
+    NeedsPerson,
 }
 
 @derive(Copy, Eq, Hash)
@@ -25,6 +27,21 @@ pub struct State {
     pub hand_payments: u32,
     /// Failures that may still be injected.
     pub faults_left: u32,
+    /// Payments sent but still on their way to the bank.
+    pub travelling: u32,
+}
+
+/// What the payment tool promises. This decides what the agent may do when it is unsure.
+@derive(Copy, Eq)
+pub enum Tool {
+    /// It can report a payment, and "not paid" is final.
+    Final,
+    /// It accepts an idempotency key, so the same payment sent twice counts once.
+    Keyed,
+    /// It can report a payment, but "not paid" may still change.
+    Unsure,
+    /// It has no key and no way to ask.
+    Blind,
 }
 
 /// The four protections. Turning one off plants a bug.
@@ -34,6 +51,9 @@ pub struct Config {
     pub lookup: bool,
     pub fresh: bool,
     pub dedupe: bool,
+    pub tool: Tool,
+    /// Whether a payment can still be on its way when the agent asks about it.
+    pub delays: bool,
 }
 
 @derive(Copy, Eq, Show)
@@ -45,16 +65,21 @@ pub enum Event {
     AskBank,
     PayAgain,
     Restart,
+    AskPerson,
+    /// A payment that was on its way reaches the bank.
+    Lands,
     // Failures. Each uses up one of `faults_left`.
     PaidByHand,
     PayLost,
     Repeat,
     Crash,
+    /// No reply, and the payment has not reached the bank yet.
+    PayDelayed,
 }
 
 /// What the caller must do for real when it takes a step.
 @derive(Copy, Eq)
-pub enum Action { Nothing, SaveNote, SendPayment, AskBank, SaveResult }
+pub enum Action { Nothing, SaveNote, SendPayment, AskBank, SaveResult, AskPerson }
 
 @derive(Copy, Eq)
 pub struct Step { pub state: State, pub action: Action }
@@ -63,21 +88,25 @@ pub struct Step { pub state: State, pub action: Action }
 pub fn events() -> Vec<Event> {
     [
         .Approve, .SaveNote, .Pay, .SaveResult, .AskBank, .PayAgain, .Restart,
-        .PaidByHand, .PayLost, .Repeat, .Crash,
+        .AskPerson, .Lands, .PaidByHand, .PayLost, .Repeat, .Crash, .PayDelayed,
     ]
 }
 
-pub fn protected() -> Config { Config { note: true, lookup: true, fresh: true, dedupe: true } }
+pub fn protected() -> Config {
+    Config { note: true, lookup: true, fresh: true, dedupe: true, tool: .Final, delays: false }
+}
 
-pub fn plain() -> Config { Config { note: false, lookup: false, fresh: false, dedupe: false } }
+pub fn plain() -> Config {
+    Config { note: false, lookup: false, fresh: false, dedupe: false, tool: .Final, delays: false }
+}
 
 pub fn start(faults: u32) -> State {
-    State { phase: .Ask, note: false, agent_payments: 0, hand_payments: 0, faults_left: faults }
+    State { phase: .Ask, note: false, agent_payments: 0, hand_payments: 0, faults_left: faults, travelling: 0 }
 }
 
 pub fn is_fault(event: Event) -> bool {
     match event {
-        .PaidByHand | .PayLost | .Repeat | .Crash => true,
+        .PaidByHand | .PayLost | .Repeat | .Crash | .PayDelayed => true,
         _ => false,
     }
 }
@@ -86,8 +115,35 @@ fn to(s: State, phase: Phase, action: Action) -> Option<Step> {
     .Some(Step { state: State { phase, ..s }, action })
 }
 
-fn pay(s: State, phase: Phase) -> Option<Step> {
-    to(State { agent_payments: s.agent_payments.saturating_add(1), ..s }, phase, .SendPayment)
+/// The state once a payment has reached the bank. With a key, the bank counts a second copy once.
+fn reach_bank(s: State, config: Config) -> State {
+    if config.tool == Tool.Keyed && s.agent_payments > 0 { return s }
+    State { agent_payments: s.agent_payments.saturating_add(1), ..s }
+}
+
+fn pay(s: State, config: Config, phase: Phase) -> Option<Step> {
+    to(reach_bank(s, config), phase, .SendPayment)
+}
+
+fn delay(s: State, config: Config) -> Option<Step> {
+    if !config.delays { return .None }
+    to(State { travelling: s.travelling.saturating_add(1), ..s }, .Quiet, .SendPayment)
+}
+
+/// What to do with the bank's answer.
+fn answered(s: State, config: Config) -> Option<Step> {
+    if config.tool == Tool.Blind { return .None }
+    if s.agent_payments > 0 || s.hand_payments > 0 { return to(s, .Done, .AskBank) }
+    match config.tool {
+        // Paying again is safe: either "not paid" is final, or the key makes a second copy harmless.
+        .Final | .Keyed => to(s, .Noted, .AskBank),
+        .Unsure => to(s, .NeedsPerson, .AskBank),
+        .Blind => .None,
+    }
+}
+
+fn give_up(s: State, config: Config) -> Option<Step> {
+    if config.tool == Tool.Blind { to(s, .NeedsPerson, .AskPerson) } else { .None }
 }
 
 /// The rules: the one place that decides what may happen next. `.None` means `event` cannot
@@ -97,6 +153,11 @@ pub fn step(state: State, event: Event, config: Config) -> Option<Step> {
     if is_fault(event) {
         if s.faults_left == 0 { return .None }
         s.faults_left -= 1
+    }
+    // A payment on its way arrives whatever the agent is doing.
+    if event == Event.Lands {
+        if s.travelling == 0 { return .None }
+        return to(reach_bank(State { travelling: s.travelling - 1, ..s }, config), s.phase, .Nothing)
     }
     match s.phase {
         .Ask => match event {
@@ -114,26 +175,29 @@ pub fn step(state: State, event: Event, config: Config) -> Option<Step> {
             .SaveNote => if config.note {
                 to(State { note: true, ..s }, .Noted, .SaveNote)
             } else { .None },
-            .Pay => if config.note { .None } else { pay(s, .Sent) },
-            .PayLost => if config.note { .None } else { pay(s, .Quiet) },
+            .Pay => if config.note { .None } else { pay(s, config, .Sent) },
+            .PayLost => if config.note { .None } else { pay(s, config, .Quiet) },
+            .PayDelayed => if config.note { .None } else { delay(s, config) },
             .Crash => to(s, .Down, .Nothing),
             _ => .None,
         },
         .Noted => match event {
-            .Pay => pay(s, .Sent),
-            .PayLost => pay(s, .Quiet),
+            .Pay => pay(s, config, .Sent),
+            .PayLost => pay(s, config, .Quiet),
+            .PayDelayed => delay(s, config),
             .Crash => to(s, .Down, .Nothing),
             _ => .None,
         },
         .Sent => match event {
             .SaveResult => to(s, .Done, .SaveResult),
-            .Repeat => if config.dedupe { to(s, .Sent, .Nothing) } else { pay(s, .Sent) },
+            .Repeat => if config.dedupe { to(s, .Sent, .Nothing) } else { pay(s, config, .Sent) },
             .Crash => to(s, .Down, .Nothing),
             _ => .None,
         },
         .Quiet => match event {
-            .AskBank => if config.lookup { to(s, .Done, .AskBank) } else { .None },
-            .PayAgain => if config.lookup { .None } else { pay(s, .Sent) },
+            .AskBank => if config.lookup { answered(s, config) } else { .None },
+            .AskPerson => if config.lookup { give_up(s, config) } else { .None },
+            .PayAgain => if config.lookup { .None } else { pay(s, config, .Sent) },
             .Crash => to(s, .Down, .Nothing),
             _ => .None,
         },
@@ -142,16 +206,22 @@ pub fn step(state: State, event: Event, config: Config) -> Option<Step> {
             _ => .None,
         },
         .Check => match event {
-            .AskBank => if s.agent_payments > 0 || s.hand_payments > 0 {
-                to(s, .Done, .AskBank)
-            } else {
-                to(s, .Noted, .AskBank)
-            },
+            .AskBank => answered(s, config),
+            .AskPerson => give_up(s, config),
             .Crash => to(s, .Down, .Nothing),
             _ => .None,
         },
-        .Done => .None,
+        .Done | .NeedsPerson => .None,
     }
+}
+
+/// The agent's own next move. `.None` when it is finished or waiting for a person.
+pub fn next_move(s: State, config: Config) -> Option<Event> {
+    for event in events() {
+        if is_fault(event) || event == Event.Lands { continue }
+        if step(s, event, config) is .Some(_) { return .Some(event) }
+    }
+    .None
 }
 
 /// One event as a sentence a non-programmer can read.
@@ -168,5 +238,8 @@ pub fn explain(event: Event) -> str {
         .PayLost => "The agent pays the customer, but the bank's reply is lost.",
         .Repeat => "The same request arrives again.",
         .Crash => "The agent crashes.",
+        .AskPerson => "The agent cannot tell whether it paid, so it stops and asks a person.",
+        .Lands => "The delayed payment reaches the bank.",
+        .PayDelayed => "The agent pays, but the payment is delayed and no reply comes.",
     }
 }

@@ -36,10 +36,7 @@ fn next_event(s: core.State, config: core.Config, plan: Scenario, injected: u32)
     if injected < plan.times && ready && core.step(s, plan.fault, config) is .Some(_) {
         return .Some(plan.fault)
     }
-    for event in core.events() {
-        if !core.is_fault(event) && core.step(s, event, config) is .Some(_) { return .Some(event) }
-    }
-    .None
+    core.next_move(s, config)
 }
 
 fn paid(s: core.State) -> u32 { s.agent_payments + s.hand_payments }

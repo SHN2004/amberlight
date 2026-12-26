@@ -5,7 +5,7 @@ pub struct Case { pub name: str, pub config: core.Config }
 /// Failures the checker may inject.
 pub const FAULTS: u32 = 2
 
-/// The protected agent, then one case per missing protection.
+/// The protected agent, then one case per missing protection. The demo draws these.
 pub fn cases() -> Vec<Case> {
     let on = core.protected()
     [
@@ -14,6 +14,20 @@ pub fn cases() -> Vec<Case> {
         Case { name: "`lookup` off: treats no reply as not paid", config: core.Config { lookup: false, ..on } },
         Case { name: "`fresh` off: trusts an old approval", config: core.Config { fresh: false, ..on } },
         Case { name: "`dedupe` off: treats a repeat as new", config: core.Config { dedupe: false, ..on } },
+    ]
+}
+
+/// The protected agent when a payment can still be on its way as it asks the bank.
+fn delayed(tool: core.Tool) -> core.Config {
+    core.Config { tool, delays: true, ..core.protected() }
+}
+
+fn delayed_cases() -> Vec<Case> {
+    [
+        Case { name: "Delayed payments, and the agent wrongly trusts \"not paid\"", config: delayed(.Final) },
+        Case { name: "Delayed payments, tool accepts an idempotency key", config: delayed(.Keyed) },
+        Case { name: "Delayed payments, no key: stops and asks a person", config: delayed(.Unsure) },
+        Case { name: "Delayed payments, no key and no lookup: stops and asks a person", config: delayed(.Blind) },
     ]
 }
 
@@ -40,4 +54,5 @@ fn describe(c: Case) -> str {
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     for c in cases() { std.sys.Stdio.write_out("${describe(c)}\n")? }
+    for c in delayed_cases() { std.sys.Stdio.write_out("${describe(c)}\n")? }
 }

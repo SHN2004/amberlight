@@ -1,0 +1,200 @@
+namespace shell
+
+// The bank keeps its own books. A crash of the agent's machine never touches them.
+
+@derive(Copy)
+struct Books {
+    /// Payments that reached the bank, and ones still on their way.
+    paid: u64,
+    travelling: u64,
+    keyed: bool,
+    /// What the next payment meets, then 0. Randomness, or 0 to always answer.
+    trouble: Trouble,
+    noise: u64,
+    delays: bool,
+}
+
+@derive(Copy, Eq)
+enum Trouble { None, ReplyLost, NeverArrived, Delayed }
+
+service World {
+    fn set(b: Books);
+    fn get() -> Books;
+}
+
+layer World.Memory(): World {
+    let books: std.sync.Shared<std.sync.Mutex<Books>> = std.sync.Shared.new_mutex<Books>(fresh(.Final, .None, 0))
+    fn set(b: Books) { std.sync.Shared.with_mutex<Books, ()>(books) { mut m => m = b } }
+    fn get() -> Books { std.sync.Shared.with_mutex<Books, Books>(books) { mut m => m } }
+}
+
+fn fresh(tool: core.Tool, trouble: Trouble, noise: u64) -> Books {
+    Books {
+        paid: 0, travelling: 0, keyed: tool == core.Tool.Keyed, trouble, noise,
+        delays: tool != core.Tool.Final,
+    }
+}
+
+fn arrive(b: Books) -> Books {
+    Books { paid: if b.keyed && b.paid > 0 { b.paid } else { b.paid + 1 }, ..b }
+}
+
+/// A number below `n`, moving the noise on.
+fn roll(mut b: Books, n: u64) -> u64 {
+    if b.noise == 0 { return 0 }
+    b.noise = std.rand.splitmix_word(b.noise, 1) | 1
+    (b.noise >> 8) % n
+}
+
+layer SimBank: Bank needs { World } {
+    fn pay(_key: str, _order: str, _amount: u64) fails { NoReply } {
+        let b = World.get()
+        let trouble = b.trouble
+        if b.noise != 0 {
+            trouble = match roll(mut b, 6) { 0 => .ReplyLost, 1 => .NeverArrived, 2 => .Delayed, _ => .None }
+        }
+        if trouble == Trouble.Delayed && !b.delays { trouble = .ReplyLost }
+        b.trouble = .None
+        match trouble {
+            .None | .ReplyLost => b = arrive(b),
+            .Delayed => b.travelling += 1,
+            .NeverArrived => {},
+        }
+        World.set(b)
+        if trouble != Trouble.None { fail NoReply {} }
+    }
+    fn refunded(_order: str) -> bool fails { NoReply } {
+        let b = World.get()
+        let silent = b.noise != 0 && roll(mut b, 5) == 0
+        World.set(b)
+        if silent { fail NoReply {} }
+        b.paid > 0
+    }
+}
+
+fn request() -> Request { Request { id: "refund-42", order: "42", amount: 2000 } }
+
+fn config_for(tool: core.Tool) -> core.Config {
+    core.Config { tool, delays: tool != core.Tool.Final, ..core.protected() }
+}
+
+/// One life of the agent's process.
+fn live(config: core.Config) -> core.Phase needs { std.sys.Fs, Bank } fails { std.sys.IoError, Damaged, NoReply, Mismatch } {
+    let log = Log.open("/gate/log")?
+    defer log.close()
+    open(mut log, request())?
+    approve(mut log, request(), config)?
+    settle(mut log, request(), config)?
+}
+
+/// Starts the agent again until it finishes, lets late payments arrive, and checks the books.
+fn ends_well(config: core.Config) -> bool needs { std.sys.Fs, Bank, World } {
+    for _ in 0..50 {
+        let phase = try { live(config)? } catch { NoReply {} => continue, std.sys.IoError { .. } | Damaged { .. } | Mismatch {} => return false }
+        let b = World.get()
+        while b.travelling > 0 {
+            b = arrive(b)
+            b.travelling -= 1
+        }
+        return match phase {
+            .Done => b.paid == 1,
+            .NeedsPerson => b.paid <= 1,
+            _ => false,
+        }
+    }
+    false
+}
+
+/// Cuts the refund before and after every disk write and sync, then loses power.
+layer Refund(config: core.Config, trouble: Trouble): std.sim.CutSweepTarget needs { std.sys.Fs, Bank, World } {
+    fn setup() fails { std.sys.IoError } {
+        std.sys.Fs.make_dir_all("/gate")?
+        World.set(fresh(config.tool, trouble, 0))
+    }
+    fn run() fails { std.sys.IoError } {
+        try { let _ = live(config)? } catch {
+            std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+            _ => fail std.sys.io(.Invalid, "/gate/log"),
+        }
+    }
+    fn verify() -> bool fails { std.sys.IoError } { ends_well(config) }
+}
+
+test "power loss at every write and sync ends in at most one payment" {
+    for tool in [core.Tool.Final, core.Tool.Keyed, core.Tool.Unsure, core.Tool.Blind] {
+        for trouble in [Trouble.None, Trouble.ReplyLost, Trouble.NeverArrived, Trouble.Delayed] {
+            provide { World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank, Refund(config_for(tool), trouble) } {
+                let s = std.sim.sim_fs_cut_sweep()?
+                // Create, then write and sync for each of the four records, at least.
+                assert s.baseline() && s.edges() >= 9
+                assert s.passed()
+            }
+        }
+    }
+}
+
+test "the sweep catches an agent that pays before writing it down" {
+    let careless = core.Config { note: false, ..core.protected() }
+    provide { World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank, Refund(careless, .None) } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        assert s.baseline() && !s.passed()
+    }
+}
+
+/// Several lives in a row, each ended at a random disk operation by a kill or a power loss, with a
+/// bank that loses replies. `blood test --seed N` replays a failure.
+test "random crashes during recovery end in at most one payment" (seed: u64) {
+    let dice = Books { noise: seed * 2 + 1, ..fresh(.Final, .None, 0) }
+    for _ in 0..40 {
+        let tool = match roll(mut dice, 4) { 0 => core.Tool.Final, 1 => core.Tool.Keyed, 2 => core.Tool.Unsure, _ => core.Tool.Blind }
+        let config = config_for(tool)
+        provide { World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank } {
+            std.sys.Fs.make_dir_all("/gate")?
+            World.set(fresh(tool, .None, roll(mut dice, 1000000) * 2 + 1))
+            for _ in 0..roll(mut dice, 6) {
+                let _ = std.sim.Disk.run(.Cut { at: roll(mut dice, 14) + 1, before: roll(mut dice, 2) == 0 })?
+                let _: Option<core.Phase> = try live(config)
+                if roll(mut dice, 2) == 0 {
+                    let _ = std.sim.Disk.run(.CutCrash { seed: roll(mut dice, 1000) })?
+                } else {
+                    let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
+                }
+                let b = World.get()
+                if b.travelling > 0 && roll(mut dice, 2) == 0 {
+                    b = arrive(b)
+                    b.travelling -= 1
+                    World.set(b)
+                }
+            }
+            assert ends_well(config)
+        }
+    }
+}
+
+test "repeats, changed details and a second process" {
+    provide { World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank } {
+        std.sys.Fs.make_dir_all("/gate")?
+        let config = core.protected()
+        assert live(config)? == core.Phase.Done
+        assert live(config)? == core.Phase.Done
+        assert World.get().paid == 1
+        let log = Log.open("/gate/log")?
+        defer log.close()
+        let refused = try { open(mut log, Request { amount: 9000, ..request() })?; false } catch { Mismatch {} => true, std.sys.IoError { .. } => false }
+        assert refused
+        let busy = try { let other = Log.open("/gate/log")?; other.close(); false } catch {
+            std.sys.IoError { kind, .. } => kind is std.sys.IoKind.WouldBlock,
+            Damaged { .. } => false,
+        }
+        assert busy
+    }
+}
+
+test "a refund already paid by hand is not paid again" {
+    provide { World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank } {
+        std.sys.Fs.make_dir_all("/gate")?
+        World.set(Books { paid: 1, ..fresh(.Final, .None, 0) })
+        assert live(core.protected())? == core.Phase.Done
+        assert World.get().paid == 1
+    }
+}
