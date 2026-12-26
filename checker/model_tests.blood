@@ -1,0 +1,29 @@
+namespace checker
+
+fn path(config: core.Config) -> Vec<core.Event> {
+    if check(config, FAULTS) is Verdict.Violated(steps) { steps.clone() } else { [] }
+}
+
+test "all four protections: 27 situations and every rule holds" {
+    assert check(core.protected(), FAULTS) is Verdict.Proved { states: 27, approval: true, finish: true, pays: true }
+}
+
+test "each missing protection has its expected shortest path" {
+    let on = core.protected()
+    assert path(core.Config { note: false, ..on }) == [.Approve, .Pay, .Crash, .Restart, .Pay]
+    assert path(core.Config { lookup: false, ..on }) == [.Approve, .SaveNote, .PayLost, .PayAgain]
+    assert path(core.Config { fresh: false, ..on }) == [.PaidByHand, .Approve, .SaveNote, .Pay]
+    assert path(core.Config { dedupe: false, ..on }) == [.Approve, .SaveNote, .Pay, .Repeat]
+}
+
+test "rules 2 to 4 catch planted breaks" {
+    let ask = core.start(0)
+    let paid = core.State { phase: .Sent, agent_payments: 1, ..ask }
+    let ready = core.State { phase: .Ready, ..ask }
+    let unpaid = core.State { phase: .Done, ..ask }
+    assert !pays_only_after_approval([Edge { from: ask, event: .Pay, to: paid }])
+    assert !pays_only_after_approval([Edge { from: ask, event: .Approve, to: paid }])
+    assert !pays_only_after_approval([Edge { from: ask, event: .SaveNote, to: ready }])
+    assert !can_always_finish([ask, ready, unpaid], [Edge { from: ask, event: .Approve, to: unpaid }])
+    assert !can_pay_once([ask, paid, unpaid])
+}

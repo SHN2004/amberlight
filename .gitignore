@@ -1,0 +1,9 @@
+.blood/
+build/
+*.wasm
+
+# Local agent tooling, not part of the project
+.claude/
+_bmad/
+_bmad-output/
+skills-lock.json

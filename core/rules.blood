@@ -1,0 +1,172 @@
+namespace core
+
+/// Where one refund stands.
+@derive(Copy, Eq, Hash)
+pub enum Phase {
+    Ask,
+    Ready,
+    Noted,
+    Sent,
+    /// The payment was sent but no reply came.
+    Quiet,
+    Down,
+    /// The agent restarted and must ask the bank before anything else.
+    Check,
+    Done,
+}
+
+@derive(Copy, Eq, Hash)
+pub struct State {
+    pub phase: Phase,
+    /// "Refund started" has been saved.
+    pub note: bool,
+    pub agent_payments: u32,
+    /// Payments a colleague made by hand, 0 or 1.
+    pub hand_payments: u32,
+    /// Failures that may still be injected.
+    pub faults_left: u32,
+}
+
+/// The four protections. Turning one off plants a bug.
+@derive(Copy, Eq)
+pub struct Config {
+    pub note: bool,
+    pub lookup: bool,
+    pub fresh: bool,
+    pub dedupe: bool,
+}
+
+@derive(Copy, Eq)
+pub enum Event {
+    Approve,
+    SaveNote,
+    Pay,
+    SaveResult,
+    AskBank,
+    PayAgain,
+    Restart,
+    // Failures. Each uses up one of `faults_left`.
+    PaidByHand,
+    PayLost,
+    Repeat,
+    Crash,
+}
+
+/// What the caller must do for real when it takes a step.
+@derive(Copy, Eq)
+pub enum Action { Nothing, SaveNote, SendPayment, AskBank, SaveResult }
+
+@derive(Copy, Eq)
+pub struct Step { pub state: State, pub action: Action }
+
+/// Every event. Ordinary events come first, so shortest paths prefer them over failures.
+pub fn events() -> Vec<Event> {
+    [
+        .Approve, .SaveNote, .Pay, .SaveResult, .AskBank, .PayAgain, .Restart,
+        .PaidByHand, .PayLost, .Repeat, .Crash,
+    ]
+}
+
+pub fn protected() -> Config { Config { note: true, lookup: true, fresh: true, dedupe: true } }
+
+pub fn plain() -> Config { Config { note: false, lookup: false, fresh: false, dedupe: false } }
+
+pub fn start(faults: u32) -> State {
+    State { phase: .Ask, note: false, agent_payments: 0, hand_payments: 0, faults_left: faults }
+}
+
+pub fn is_fault(event: Event) -> bool {
+    match event {
+        .PaidByHand | .PayLost | .Repeat | .Crash => true,
+        _ => false,
+    }
+}
+
+fn to(s: State, phase: Phase, action: Action) -> Option<Step> {
+    .Some(Step { state: State { phase, ..s }, action })
+}
+
+fn pay(s: State, phase: Phase) -> Option<Step> {
+    to(State { agent_payments: s.agent_payments.saturating_add(1), ..s }, phase, .SendPayment)
+}
+
+/// The rules: the one place that decides what may happen next. `.None` means `event` cannot
+/// happen in `state`.
+pub fn step(state: State, event: Event, config: Config) -> Option<Step> {
+    let s = state
+    if is_fault(event) {
+        if s.faults_left == 0 { return .None }
+        s.faults_left -= 1
+    }
+    match s.phase {
+        .Ask => match event {
+            .Approve => if config.fresh && s.hand_payments > 0 {
+                to(s, .Done, .Nothing)
+            } else {
+                to(s, .Ready, .Nothing)
+            },
+            .PaidByHand => if s.hand_payments == 0 {
+                to(State { hand_payments: 1, ..s }, .Ask, .Nothing)
+            } else { .None },
+            _ => .None,
+        },
+        .Ready => match event {
+            .SaveNote => if config.note {
+                to(State { note: true, ..s }, .Noted, .SaveNote)
+            } else { .None },
+            .Pay => if config.note { .None } else { pay(s, .Sent) },
+            .PayLost => if config.note { .None } else { pay(s, .Quiet) },
+            .Crash => to(s, .Down, .Nothing),
+            _ => .None,
+        },
+        .Noted => match event {
+            .Pay => pay(s, .Sent),
+            .PayLost => pay(s, .Quiet),
+            .Crash => to(s, .Down, .Nothing),
+            _ => .None,
+        },
+        .Sent => match event {
+            .SaveResult => to(s, .Done, .SaveResult),
+            .Repeat => if config.dedupe { to(s, .Sent, .Nothing) } else { pay(s, .Sent) },
+            .Crash => to(s, .Down, .Nothing),
+            _ => .None,
+        },
+        .Quiet => match event {
+            .AskBank => if config.lookup { to(s, .Done, .AskBank) } else { .None },
+            .PayAgain => if config.lookup { .None } else { pay(s, .Sent) },
+            .Crash => to(s, .Down, .Nothing),
+            _ => .None,
+        },
+        .Down => match event {
+            .Restart => to(s, if s.note { .Check } else { .Ready }, .Nothing),
+            _ => .None,
+        },
+        .Check => match event {
+            .AskBank => if s.agent_payments > 0 || s.hand_payments > 0 {
+                to(s, .Done, .AskBank)
+            } else {
+                to(s, .Noted, .AskBank)
+            },
+            .Crash => to(s, .Down, .Nothing),
+            _ => .None,
+        },
+        .Done => .None,
+    }
+}
+
+/// One event as a sentence a non-programmer can read.
+pub fn explain(event: Event) -> str {
+    match event {
+        .Approve => "A person approves the refund.",
+        .SaveNote => "The agent saves a note: refund started.",
+        .Pay => "The agent pays the customer.",
+        .SaveResult => "The agent saves the result.",
+        .AskBank => "The agent asks the bank whether the payment happened.",
+        .PayAgain => "The agent assumes the payment failed and pays again.",
+        .Restart => "The agent restarts.",
+        .PaidByHand => "A colleague pays the refund by hand.",
+        .PayLost => "The agent pays the customer, but the bank's reply is lost.",
+        .Repeat => "The same request arrives again.",
+        .Crash => "The agent crashes.",
+    }
+}

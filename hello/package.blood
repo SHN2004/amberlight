@@ -1,0 +1,7 @@
+// Milestone 0: proves the toolchain runs a program, a model check and WebAssembly.
+Package {
+    name: "hello"
+    entry: "hello.main"
+    deps: [Dep { name: "verify", source: .Blood }]
+    ffi: Ffi { symbols: ["hello_*"] }
+}

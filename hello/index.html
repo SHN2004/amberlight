@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Blood toolchain check</title>
+<p id="out">Loading…</p>
+<script type="module">
+  const out = document.getElementById("out");
+  try {
+    const { instance } = await WebAssembly.instantiateStreaming(fetch("../build/hello.wasm"));
+    const e = instance.exports;
+    e.__wasm_call_ctors?.();
+    out.textContent = `Blood ran in this page and proved ${e.hello_situations() >>> 0} situations.`;
+  } catch (error) {
+    out.textContent = `Failed: ${error}`;
+  }
+</script>
+</html>

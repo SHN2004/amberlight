@@ -1,0 +1,42 @@
+namespace checker
+
+struct Case { name: str, config: core.Config }
+
+/// Failures the checker may inject.
+const FAULTS: u32 = 2
+
+fn cases() -> Vec<Case> {
+    let on = core.protected()
+    [
+        Case { name: "All four protections on", config: on },
+        Case { name: "`note` off: pays before writing it down", config: core.Config { note: false, ..on } },
+        Case { name: "`lookup` off: treats no reply as not paid", config: core.Config { lookup: false, ..on } },
+        Case { name: "`fresh` off: trusts an old approval", config: core.Config { fresh: false, ..on } },
+        Case { name: "`dedupe` off: treats a repeat as new", config: core.Config { dedupe: false, ..on } },
+    ]
+}
+
+fn answer(holds: bool) -> str { if holds { "holds" } else { "BROKEN" } }
+
+fn describe(c: Case) -> str {
+    let out = "${c.name}\n"
+    match check(c.config, FAULTS) {
+        Verdict.Proved { states, approval, finish, pays } => {
+            out.push("  Proved: $states situations, up to $FAULTS failures\n")
+            out.push("  1. never more than one payment: holds\n")
+            out.push("  2. no payment before approval: ${answer(approval)}\n")
+            out.push("  3. can always finish: ${answer(finish)}\n")
+            out.push("  4. can finish with exactly one agent payment: ${answer(pays)}\n")
+        },
+        Verdict.Violated(steps) => {
+            out.push("  Violated: the customer is paid twice in ${steps.len()} steps\n")
+            for i in 0..steps.len() { out.push("  ${i + 1}. ${core.explain(steps[i])}\n") }
+        },
+        Verdict.Undecided(why) => out.push("  Undecided, not a proof: $why\n"),
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for c in cases() { std.sys.Stdio.write_out("${describe(c)}\n")? }
+}

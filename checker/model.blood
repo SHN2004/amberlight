@@ -1,0 +1,99 @@
+namespace checker
+
+/// Hands `core.step`, the function the demo and proxy also run, to Blood's model checker.
+@derive(Copy)
+struct Refund { config: core.Config, faults: u32 }
+
+impl verify.Model<core.State, core.Event> for Refund {
+    fn init(m: Self, mut out: Vec<core.State>) { out.push(core.start(m.faults)) }
+    fn actions(m: Self, s: core.State, mut out: Vec<core.Event>) {
+        for event in core.events() {
+            if core.step(s, event, m.config) is .Some(_) { out.push(event) }
+        }
+    }
+    fn step(m: Self, s: core.State, event: core.Event) -> Option<core.State> {
+        if core.step(s, event, m.config) is .Some(next) { .Some(next.state) } else { .None }
+    }
+    fn check(_m: Self, s: core.State, mut broken: Vec<verify.FailureId>) {
+        if overpaid(s) {
+            broken.push(verify.FailureId.invariant("refund", verify.FailureKind.Custom("paid twice")))
+        }
+    }
+}
+
+/// Rule 1: the customer is paid at most once, by anyone.
+fn overpaid(s: core.State) -> bool { s.agent_payments.saturating_add(s.hand_payments) > 1 }
+
+@derive(Copy)
+struct Edge { from: core.State, event: core.Event, to: core.State }
+
+/// Rule 2: only an approval leaves `Ask`, and nothing is paid by the agent on the way out.
+fn pays_only_after_approval(edges: [Edge]) -> bool {
+    for e in edges {
+        if e.from.phase == core.Phase.Ask {
+            if e.to.agent_payments != 0 { return false }
+            if e.to.phase != core.Phase.Ask && e.event != core.Event.Approve { return false }
+        }
+    }
+    true
+}
+
+/// Rule 3: from every situation, `Done` can still be reached.
+fn can_always_finish(states: [core.State], edges: [Edge]) -> bool {
+    let finishes: Set<core.State> = Set.new()
+    for s in states {
+        if s.phase == core.Phase.Done { let _ = finishes.insert(s) }
+    }
+    let before: u64 = 0
+    while finishes.len() > before {
+        before = finishes.len()
+        for e in edges {
+            if finishes.contains(e.to) { let _ = finishes.insert(e.from) }
+        }
+    }
+    finishes.len() == states.len()
+}
+
+/// Rule 4: some path ends with exactly one payment, made by the agent.
+fn can_pay_once(states: [core.State]) -> bool {
+    for s in states {
+        if s.phase == core.Phase.Done && s.agent_payments == 1 && s.hand_payments == 0 { return true }
+    }
+    false
+}
+
+enum Verdict {
+    /// Rule 1 holds in every situation. The other rules were then checked on the same situations.
+    Proved { states: u64, approval: bool, finish: bool, pays: bool },
+    Violated(Vec<core.Event>),
+    /// The checker did not finish. Never a proof.
+    Undecided(str),
+}
+
+fn check(config: core.Config, faults: u32) -> Verdict {
+    let m = Refund { config, faults }
+    let report = verify.spec<Refund, core.State, core.Event>(m).try_explore(.{ name: "refund" })
+    if report.verdict is verify.Proof.Violated { witness: verify.Witness.Trace { steps, .. }, .. } {
+        return Verdict.Violated(steps.clone())
+    }
+    if report.verdict is verify.Proof.Proved { .. } {
+        let states: Vec<core.State> = []
+        let edges: Vec<Edge> = []
+        for i in 0..report.space.states_len() {
+            let .Some(s) = report.space.get_cloned(i) else { return Verdict.Undecided("a situation is missing") }
+            states.push(s)
+            for event in core.events() {
+                if core.step(s, event, config) is .Some(next) {
+                    edges.push(Edge { from: s, event, to: next.state })
+                }
+            }
+        }
+        return Verdict.Proved {
+            states: states.len(),
+            approval: pays_only_after_approval(edges),
+            finish: can_always_finish(states, edges),
+            pays: can_pay_once(states),
+        }
+    }
+    Verdict.Undecided("the checker stopped before covering every situation")
+}

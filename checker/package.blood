@@ -1,0 +1,8 @@
+Package {
+    name: "checker"
+    entry: "checker.main"
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "verify", source: .Blood }
+    ]
+}

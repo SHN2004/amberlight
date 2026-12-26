@@ -1,0 +1,34 @@
+namespace hello
+
+@derive(Copy, Eq, Hash)
+enum Lamp { Off, On }
+
+@derive(Copy, Eq)
+enum Press { Switch }
+
+@derive(Copy)
+struct Room {}
+
+impl verify.Model<Lamp, Press> for Room {
+    fn init(_m: Self, mut out: Vec<Lamp>) { out.push(Lamp.Off) }
+    fn actions(_m: Self, _s: Lamp, mut out: Vec<Press>) { out.push(Press.Switch) }
+    fn step(_m: Self, s: Lamp, _a: Press) -> Option<Lamp> {
+        .Some(if s == Lamp.Off { Lamp.On } else { Lamp.Off })
+    }
+}
+
+/// How many situations the checker proved, or 0 if it did not prove the model.
+fn situations() -> u32 {
+    let report = verify.spec<Room, Lamp, Press>(Room {}).try_explore(.{ name: "lamp" })
+    if report.verdict is verify.Proof.Proved { stats: verify.ProofStats.Graph { states, .. } } {
+        states.to_u32()
+    } else { 0 }
+}
+
+/// The same check, callable from a browser page.
+@export("hello_situations")
+pub fn exported_situations() -> u32 { situations() }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("Hello from Blood. The checker proved ${situations()} situations.\n")?
+}

@@ -1,0 +1,2 @@
+// The rules. No I/O: `caps: []` makes the compiler refuse any.
+Package { name: "core", caps: [] }
