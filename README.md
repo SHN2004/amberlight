@@ -158,6 +158,32 @@ Known limits:
 - A tool with a key but no lookup cannot show that someone else already did the job.
 - Risky calls cannot run as MCP background tasks. Only servers that talk over stdin and stdout are supported.
 
+## Real models, with and without it
+
+`evals` gives one AI model 14 refund tickets for the fake shop, in three setups: alone, with careful instructions, and with its tool calls going through Amberlight. In six of the tickets something goes wrong, such as a crash or a lost answer. Only the shop's books decide the result.
+
+Paid correctly on those six tickets, 27 December 2026:
+
+| Model | Alone | Careful prompt | Amberlight |
+|---|---|---|---|
+| Gemma 4 E2B, 4-bit, on a home graphics card | 26 of 120 | 100 of 120 | 120 of 120 |
+| Gemini 3.5 Flash-Lite | 17 of 18 | 18 of 18 | 18 of 18 |
+
+So a very small model gains a lot, and a stronger one hardly needs it on these tickets. Careful instructions also stopped every double payment on the six, but the small model then gave up when a request was lost. On the eight other tickets the setups are close, and Amberlight still let one refund through that a customer had asked to split up to stay under the limit. We wrote the tickets and chose the failures, so this does not say how often they happen in a real shop.
+
+To open every run and its conversation, serve the `web` folder and open `evals.html`:
+
+```sh
+python3 -m http.server 8137 --bind 127.0.0.1 --directory web
+```
+
+To run it yourself against any server that speaks the OpenAI chat format, such as LM Studio (use a file with your key in place of `-` if it needs one):
+
+```sh
+blood build evals --release -o build/evals
+build/evals build/amberlight build/shop http://127.0.0.1:1234/v1 gemma-4-e2b-it - results.jsonl "$(mktemp -d)" 0 20
+```
+
 ## Compared with LangGraph
 
 [compare/langgraph](compare/langgraph) runs the same failures against LangGraph 1.3.6 and Amberlight. A plain approval graph can refund twice when the agent dies, an answer is lost, a colleague pays by hand, or the agent asks again. LangGraph's documentation warns about this, and a graph that follows its advice does as well as Amberlight in every case. The difference is that you write those checks yourself for each tool, while Amberlight takes them from a settings file.

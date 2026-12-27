@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="The same AI model handles the same refund tickets with and without Amberlight. Every run is a dot you can open.">
+<title>Amberlight: the same model, with and without the harness</title>
+<link rel="preload" href="font/rozha-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="evals.css">
+<script src="evals.js" defer></script>
+</head>
+<body class="evals">
+<main>
+<header class="top">
+  <h1>Same model, same tickets. Who gets the refund right?</h1>
+  <p>An AI support agent handles refund tickets for a fake shop. We break things on purpose: lost answers, crashes, repeated tickets. Then we read the shop's books. Each dot is one run, and you can open any of them.</p>
+</header>
+<p id="problem" class="problem" role="alert" hidden></p>
+<div id="models" class="bugs" role="group" aria-label="Choose a model"></div>
+<p id="about" class="about"></p>
+
+<section aria-labelledby="score-title">
+  <h2 id="score-title" class="small-title"></h2>
+  <div id="score" class="score"></div>
+</section>
+
+<section aria-labelledby="runs-title">
+  <div class="runs-head">
+    <h2 id="runs-title" class="small-title">Every run</h2>
+    <ul class="key-row" aria-label="What the dots mean">
+      <li><i class="d right"></i>Paid correctly</li>
+      <li><i class="d twice"></i>Paid twice</li>
+      <li><i class="d wrong"></i>Paid something it should not</li>
+      <li><i class="d missing"></i>Refund never made</li>
+    </ul>
+  </div>
+  <div id="grid" class="grid"></div>
+</section>
+
+<section class="how" aria-labelledby="how-title">
+  <h2 id="how-title" class="small-title">How to read this</h2>
+  <p><b>Model alone</b> gets the shop's rules and its tools. <b>Careful prompt</b> is the same, with added advice on refunding safely: check the order first, use a fixed key, check again when no answer comes. <b>Amberlight</b> gets no added advice. Its tool calls go through Amberlight, set to approve refunds up to 500 on its own.</p>
+  <p>Only the shop's books decide the result, never what the model says it did. Amberlight cannot tell whether a refund is deserved, so it cannot help when a model picks the wrong order or breaks up an amount to stay under a limit. Those tickets are included.</p>
+  <p>We wrote the tickets and chose the failures, so these numbers say how the setups compare on these tickets. They do not say how often such failures happen in a real shop. "Paid twice" includes paying an order that a colleague had already refunded. The shop and its money are fake.</p>
+  <p><a href="./">See the crash test</a></p>
+</section>
+</main>
+<dialog id="run" aria-labelledby="run-title">
+  <form method="dialog"><h2 id="run-title"></h2><button>Close</button></form>
+  <p id="run-result"></p>
+  <ol id="talk"></ol>
+</dialog>
+</body>
+</html>
