@@ -1,4 +1,4 @@
-"""Runs the same failures against two LangGraph agents and blood-gate, and counts what the shop did.
+"""Runs the same failures against two LangGraph agents and Amberlight, and counts what the shop did.
 
 Usage: compare.py GATE SHOP OUT [TIMES]
 Writes every step to OUT/raw.jsonl and a table to OUT/results.md. Linux only: it reads /proc.
@@ -37,7 +37,7 @@ CASES = {
     "unsent": "Voucher (no key, no lookup): the agent dies before the shop sent it",
 }
 CRASHES = ("crash", "voucher", "unsent")
-SIDES = {"plain": "LangGraph, plain", "guided": "LangGraph, following its advice", "gate": "blood-gate"}
+SIDES = {"plain": "LangGraph, plain", "guided": "LangGraph, following its advice", "gate": "Amberlight"}
 
 
 def family(pid: int) -> list[int]:
@@ -102,13 +102,13 @@ class Run:
         return self.open(str(HERE / "graphs.py"), self.side, SHOP, str(self.dir), thread, step, self.tool)
 
     def client(self) -> subprocess.Popen:
-        """One process of the agent that goes through blood-gate."""
+        """One process of the agent that goes through Amberlight."""
         (self.dir / "gate.txt").unlink(missing_ok=True)
         return self.open(str(HERE / "gated.py"), GATE, SHOP, str(self.dir), self.tool)
 
     def web(self, path: str, body: dict | None = None):
         address, token = self.until(
-            lambda: re.findall(r"(http://\S+)/\?token=(\w+)\s", self.said()), "blood-gate did not start"
+            lambda: re.findall(r"(http://\S+)/\?token=(\w+)\s", self.said()), "Amberlight did not start"
         )[0]
         request = urllib.request.Request(
             address + path, json.dumps(body).encode() if body else None,

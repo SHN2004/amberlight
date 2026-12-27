@@ -1,6 +1,6 @@
 langgraph 1.3.6, langgraph-checkpoint-sqlite 3.2.0, mcp 2.4.1, Python 3.12.16, Linux. Each case ran 5 times.
 
-| What happens | LangGraph, plain | LangGraph, following its advice | blood-gate |
+| What happens | LangGraph, plain | LangGraph, following its advice | Amberlight |
 | --- | --- | --- | --- |
 | Nothing goes wrong | right | right | right |
 | The person says no | right | right | right |

@@ -1,10 +1,10 @@
-# The same failures with LangGraph and blood-gate
+# The same failures with LangGraph and Amberlight
 
 An agent asks to refund an order, a person approves it, and something breaks. How often does the shop act?
 
 langgraph 1.3.6, langgraph-checkpoint-sqlite 3.2.0, mcp 2.4.1, Python 3.12.16, Linux. Each case ran 5 times.
 
-| What happens | LangGraph, plain | LangGraph, following its advice | blood-gate |
+| What happens | LangGraph, plain | LangGraph, following its advice | Amberlight |
 | --- | --- | --- | --- |
 | Nothing goes wrong | right | right | right |
 | The person says no | right | right | right |
@@ -24,21 +24,21 @@ The full steps of every run are in [results/raw.jsonl](results/raw.jsonl). "Righ
 
 **LangGraph does what its documentation says.** A node that did not finish runs again, and the documentation warns that a payment inside it can then happen twice: "Application code must make those effects idempotent" ([Retry boundaries and idempotency](https://docs.langchain.com/oss/python/langgraph/fault-tolerance#retry-boundaries-and-idempotency)). The plain agent ignores that warning. It shows what can happen if you add approval, saved state and retries and stop there, not a bug in LangGraph.
 
-**Following the advice fixes every case.** The second agent makes its key from the order number, and [looks at the order again after the wait](https://docs.langchain.com/oss/python/langgraph/interrupts#side-effects-called-before-interrupt-must-be-idempotent). For the voucher, it treats a missing answer as unknown and asks a person. It acts the same number of times as blood-gate in every row.
+**Following the advice fixes every case.** The second agent makes its key from the order number, and [looks at the order again after the wait](https://docs.langchain.com/oss/python/langgraph/interrupts#side-effects-called-before-interrupt-must-be-idempotent). For the voucher, it treats a missing answer as unknown and asks a person. It acts the same number of times as Amberlight in every row.
 
-**The difference is where the work sits.** With LangGraph you write these checks yourself for each tool. The voucher check in `graphs.py` is our own way of following the advice. LangGraph's documentation suggests an error handler or a separate worker for such tools. With blood-gate you describe each tool in a settings file, and a tool you did not describe waits for a person. The agent's code stays the same.
+**The difference is where the work sits.** With LangGraph you write these checks yourself for each tool. The voucher check in `graphs.py` is our own way of following the advice. LangGraph's documentation suggests an error handler or a separate worker for such tools. With Amberlight you describe each tool in a settings file, and a tool you did not describe waits for a person. The agent's code stays the same.
 
 **Without a key or a lookup, no one can be right every time.** After a crash nobody can know whether the voucher went out. Sending it again is wrong if it did. Stopping to ask a person is needless if it did not. The last two rows show both.
 
-**In one case the approval matters too.** When the agent asks again in a new conversation, the test's person approves the second request without noticing the first. blood-gate returns the saved result and does not ask. It does so for 10 minutes by default. What happens later is not tested here.
+**In one case the approval matters too.** When the agent asks again in a new conversation, the test's person approves the second request without noticing the first. Amberlight returns the saved result and does not ask. It does so for 10 minutes by default. What happens later is not tested here.
 
 ## What was compared
 
 - **LangGraph, plain:** `interrupt()` for approval, SQLite checkpoints with `durability="sync"`, and `RetryPolicy()` with its default settings. LangGraph retries only if you ask for it. Without it, a lost answer makes the run fail after one refund, and resuming that run refunds again. One row tests this.
 - **LangGraph, following its advice:** the same, plus a key made from saved state and a fresh lookup. The voucher tool has no retry policy. Before it is called, a saved task notes which process started it, so a resumed run knows that it does not know.
-- **blood-gate:** an ordinary MCP client whose server command is `blood-gate`, with [gate.json](gate.json). That file tells it about the same key and lookup.
+- **Amberlight:** an ordinary MCP client whose server command is `amberlight`, with [gate.json](gate.json). That file tells it about the same key and lookup.
 
-All three call the same fake shop from `shop/` through the official MCP client, and wait one second for an answer (blood-gate normally waits 30). "Dies" means the agent and everything it started are killed with SIGKILL. LangGraph then resumes the same thread, and the blood-gate agent makes the same call again. No language model is involved: the requests are fixed. The code is in [graphs.py](graphs.py), [gated.py](gated.py) and [compare.py](compare.py).
+All three call the same fake shop from `shop/` through the official MCP client, and wait one second for an answer (Amberlight normally waits 30). "Dies" means the agent and everything it started are killed with SIGKILL. LangGraph then resumes the same thread, and the Amberlight agent makes the same call again. No language model is involved: the requests are fixed. The code is in [graphs.py](graphs.py), [gated.py](gated.py) and [compare.py](compare.py).
 
 This covers one version of LangGraph on one computer. It does not compare speed, other databases, LangGraph's hosted server or anything else LangGraph does.
 
@@ -48,11 +48,11 @@ You need Linux, [uv](https://docs.astral.sh/uv/) and the setup from the [main RE
 
 ```sh
 mkdir -p build
-blood build gate --release -o build/blood-gate
+blood build gate --release -o build/amberlight
 blood build shop --release -o build/shop
 uv venv --python 3.12 build/compare
 uv pip install --python build/compare -r compare/langgraph/requirements.txt
-build/compare/bin/python compare/langgraph/compare.py build/blood-gate build/shop build/results
+build/compare/bin/python compare/langgraph/compare.py build/amberlight build/shop build/results
 ```
 
 It takes about a minute on 16 cores and prints the table above. Add a number at the end to change how often each case runs.

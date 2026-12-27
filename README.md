@@ -106,7 +106,7 @@ Known limits:
 
 ## Compared with LangGraph
 
-[compare/langgraph](compare/langgraph) runs the same failures against LangGraph 1.3.6 and blood-gate. A plain approval graph can refund twice when the agent dies, an answer is lost, a colleague pays by hand, or the agent asks again. LangGraph's documentation warns about this, and a graph that follows its advice does as well as blood-gate in every case. The difference is that you write those checks yourself for each tool, while blood-gate takes them from a settings file.
+[compare/langgraph](compare/langgraph) runs the same failures against LangGraph 1.3.6 and Amberlight. A plain approval graph can refund twice when the agent dies, an answer is lost, a colleague pays by hand, or the agent asks again. LangGraph's documentation warns about this, and a graph that follows its advice does as well as Amberlight in every case. The difference is that you write those checks yourself for each tool, while Amberlight takes them from a settings file.
 
 ## Crash it
 

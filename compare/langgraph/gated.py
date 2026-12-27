@@ -1,4 +1,4 @@
-"""The same request through blood-gate: an ordinary MCP client that calls one tool.
+"""The same request through Amberlight: an ordinary MCP client that calls one tool.
 
 Usage: gated.py GATE SHOP DIR TOOL
 While a file named `stay` is in DIR, the client stays connected after its call.
