@@ -66,8 +66,20 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
         while runner.next(mut session)? is .Some(event) {
             match move event {
                 .CallTool(call) => {
+                    // A file named `ignore` makes the shop drop one risky call without acting on it.
+                    let ignore = std.path.join(args[0], "ignore")
+                    if call.name != "get_order" && (std.sys.Fs.exists(ignore) ?? false) {
+                        std.sys.Fs.remove(ignore) catch { std.sys.IoError { .. } => {} }
+                        continue
+                    }
                     let out = try { mcp.Tool.Result.text(run(args[0], call)?) } catch {
                         std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => mcp.Tool.Result.error("that did not work"),
+                    }
+                    // A file named `lose` makes the answer to one risky call go missing.
+                    let lose = std.path.join(args[0], "lose")
+                    if call.name != "get_order" && (std.sys.Fs.exists(lose) ?? false) {
+                        std.sys.Fs.remove(lose) catch { std.sys.IoError { .. } => {} }
+                        continue
                     }
                     if call.name != "get_order" { std.sys.Clock.sleep(std.time.millis(pause.to_i64())) }
                     let _ = session.reply_tool(call.id, move out)

@@ -1,0 +1,15 @@
+{
+  "reply_seconds": 1,
+  "tools": {
+    "get_order": { "safe": true },
+    "refund_order": {
+      "key_arg": "idempotency_key",
+      "lookup": {
+        "tool": "get_order",
+        "args": { "order_id": "order_id" },
+        "done_if": "refunded=yes",
+        "not_done_if": "refunded=no"
+      }
+    }
+  }
+}

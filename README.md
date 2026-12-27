@@ -1,8 +1,8 @@
-# blood-gate
+# Amberlight
 
 A crash-safe harness for AI agent actions, written in [Blood](https://blood-lang.org). Early work: it sits between an AI agent and an MCP server, lets safe calls through, and holds risky ones until a person approves them. It has only been run against a fake shop with fake money, and is not a payment service.
 
-> At most one payment, provided the tool accepts an idempotency key or can reliably report whether the action happened. Otherwise blood-gate stops and asks a person.
+> At most one payment, provided the tool accepts an idempotency key or can reliably report whether the action happened. Otherwise Amberlight stops and asks a person.
 
 `core/rules.blood` holds one function, `core.step`, that decides what may happen next to a refund. The checker explores that same function, and the browser demo, the durable log and the proxy run it.
 
@@ -39,18 +39,18 @@ The checker prints `Proved` when it has explored every situation. That covers th
 
 ```sh
 mkdir -p build
-blood build gate --release -o build/blood-gate
-build/blood-gate --config gate.json -- your-mcp-server its arguments
+blood build gate --release -o build/amberlight
+build/amberlight --config gate.json -- your-mcp-server its arguments
 ```
 
-Use that last line as the server command in your MCP client. blood-gate prints the address of its dashboard on stderr, which most clients keep in a log file. The address has a new random token each time and only works on this computer. Open it to approve or deny calls.
+Use that last line as the server command in your MCP client. Amberlight prints the address of its dashboard on stderr, which most clients keep in a log file. The address has a new random token each time and only works on this computer. Open it to approve or deny calls.
 
 To try it with the fake shop:
 
 ```sh
 blood build shop --release -o build/shop
 mkdir -p /tmp/shop
-build/blood-gate --config shop/gate.json -- build/shop /tmp/shop
+build/amberlight --config shop/gate.json -- build/shop /tmp/shop
 ```
 
 The settings file says which tools are safe. Without one, every tool is risky and none can be looked up.
@@ -78,7 +78,7 @@ The settings file says which tools are safe. Without one, every tool is risky an
 ```
 
 - `safe` calls go straight through. Any other tool waits for a person.
-- `key_arg` names the argument for an idempotency key. If the agent leaves it out, blood-gate adds its own.
+- `key_arg` names the argument for an idempotency key. If the agent leaves it out, Amberlight adds its own.
 - `lookup` says how to ask the server whether the call already happened. `args` maps each lookup argument to an argument of the risky call. The lookup runs when the call arrives, when you approve it, and just before it is sent. Set `final` only if "it did not happen" can never change later.
 - A tool may also have its own `approval_minutes`. An approval that is not used in that time expires too.
 
@@ -86,23 +86,27 @@ If the agent sends its own key, the key decides what counts as a repeat, and reu
 
 A call is held open for `hold_seconds`, and then the agent is told to ask again with the same arguments. If the client cancels a waiting call, the request is cancelled. If the client closes instead, the request keeps waiting, and you can still approve it after a restart until it expires.
 
-An error from a risky tool does not prove that nothing happened, so blood-gate never treats it as "no". It looks the call up, or sends it again with the same key, at most three times, and then stops and asks a person.
+An error from a risky tool does not prove that nothing happened, so Amberlight never treats it as "no". It looks the call up, or sends it again with the same key, at most three times, and then stops and asks a person.
 
 ```sh
 blood build proxy_test --release -o build/proxy_test
-build/proxy_test build/blood-gate build/shop shop/gate.json "$(mktemp -d)"
+build/proxy_test build/amberlight build/shop shop/gate.json "$(mktemp -d)"
 ```
 
-This runs the real programs, kills blood-gate at 120 moments and counts what the shop did.
+This runs the real programs, kills Amberlight at 120 moments and counts what the shop did.
 
 Known limits:
 
-- blood-gate cannot protect you from an agent that can run commands as you. Such an agent could read the token, change the records or call the server directly.
-- Records, including arguments and results, are kept as plain text in `~/.local/state/blood-gate/`, one folder for each server command and working folder, which only your user can open. Only one blood-gate can use a folder at a time.
+- Amberlight cannot protect you from an agent that can run commands as you. Such an agent could read the token, change the records or call the server directly.
+- Records, including arguments and results, are kept as plain text in `~/.local/state/amberlight/`, one folder for each server command and working folder, which only your user can open. Only one Amberlight can use a folder at a time. Amberlight used to be called blood-gate, and it keeps using a `~/.local/state/blood-gate/` folder that already exists.
 - Records do not know which account the server uses. If you run the same command with test and live accounts, give each its own `--state DIR`. Otherwise they share saved results and unfinished calls.
 - One risky call is sent at a time, so a silent server delays the others.
 - A tool with a key but no lookup cannot show that someone else already did the job.
 - Risky calls cannot run as MCP background tasks. Only servers that talk over stdin and stdout are supported.
+
+## Compared with LangGraph
+
+[compare/langgraph](compare/langgraph) runs the same failures against LangGraph 1.3.6 and blood-gate. A plain approval graph can refund twice when the agent dies, an answer is lost, a colleague pays by hand, or the agent asks again. LangGraph's documentation warns about this, and a graph that follows its advice does as well as blood-gate in every case. The difference is that you write those checks yourself for each tool, while blood-gate takes them from a settings file.
 
 ## Crash it
 
