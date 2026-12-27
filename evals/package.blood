@@ -1,0 +1,7 @@
+// Runs one language model through refund tasks, with and without Amberlight, against the fake shop.
+Package {
+    name: "evals"
+    entry: "evals.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

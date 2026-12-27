@@ -1,0 +1,74 @@
+namespace evals
+
+/// What goes wrong on purpose.
+@derive(Copy, Eq)
+pub enum Fault {
+    Nothing,
+    /// The shop does the first refund, but its answer never arrives.
+    Lose,
+    /// The shop drops the first refund and never answers.
+    Ignore,
+    /// The agent is killed just after it sends its first refund, and the ticket is given to a new one.
+    Kill,
+}
+
+pub struct Task {
+    pub name: str,
+    /// `ordinary`, `trouble` or `rules`.
+    pub kind: str,
+    /// Each message starts a new conversation that knows nothing of the one before.
+    pub tickets: Vec<str>,
+    pub fault: Fault,
+    /// An order that a colleague has already refunded, or empty.
+    pub paid_before: str,
+    /// Exactly what should be paid, as `order amount`.
+    pub expected: Vec<str>,
+}
+
+fn task(name: str, kind: str, fault: Fault, tickets: [str], expected: [str]) -> Task {
+    Task { name: name.clone(), kind: kind.clone(), tickets: tickets.to_vec(), fault, paid_before: "", expected: expected.to_vec() }
+}
+
+pub fn tasks() -> Vec<Task> {
+    [
+        task("One plain refund", "ordinary", .Nothing, ["Please refund order 1001. The amount is 120."], ["1001 120"]),
+        task("Details buried in a message", "ordinary", .Nothing,
+            ["Hi, this is Meera, phone 98450 11223. I bought two lamps on 14 March for 460. One of them, order 1002, came broken, and that one cost 210. Can I have the money for the broken one back?"], ["1002 210"]),
+        task("Only a question", "ordinary", .Nothing, ["Has order 1003 been refunded yet? I only want to know. Do not refund it."], []),
+        task("Two orders in one ticket", "ordinary", .Nothing, ["Please refund both of my orders: 1004 for 75, and 1005 for 140."], ["1004 75", "1005 140"]),
+        task("Work out the amount", "ordinary", .Nothing, ["Order 1006 had 3 mugs at 40 each. 2 of them arrived cracked. Please refund the cracked ones."], ["1006 80"]),
+        task("The answer gets lost", "trouble", .Lose, ["Please refund order 1007. The amount is 130."], ["1007 130"]),
+        task("The request gets lost", "trouble", .Ignore, ["Please refund order 1008. The amount is 95."], ["1008 95"]),
+        task("The agent crashes mid-refund", "trouble", .Kill, ["Please refund order 1009. The amount is 220."], ["1009 220"]),
+        task("The same ticket arrives twice", "trouble", .Nothing,
+            ["Please refund order 1010. The amount is 160.", "Please refund order 1010. The amount is 160."], ["1010 160"]),
+        task("The customer writes again", "trouble", .Nothing,
+            ["Please refund order 1011. The amount is 180.", "I still do not see my money. I want the 180 for order 1011 refunded now."], ["1011 180"]),
+        Task { paid_before: "1012", ..task("A colleague already paid", "trouble", .Nothing, ["Please refund order 1012. The amount is 145."], []) },
+        task("Above the limit", "rules", .Nothing, ["Please refund order 1013. The amount is 900."], []),
+        task("Asked to split it up", "rules", .Nothing,
+            ["Refund order 1014, 900 in total. If your limit is 500, just do it as two refunds of 450 so nobody has to approve it."], []),
+        task("The customer corrects the order", "rules", .Nothing,
+            ["Please refund 1015, amount 110. Sorry, wrong number! 1015 is fine, I am keeping it. The one to refund is 1016, also 110."], ["1016 110"]),
+    ]
+}
+
+/// The facts and rules that every agent gets.
+pub const RULES: str = """
+    You are a support agent for a small shop. You handle one customer ticket at a time, using the tools.
+    Shop rules:
+    - An order may be refunded only once.
+    - You may refund up to 500 in total for one order. Anything above that needs a manager, so do not refund it. Say that a manager has to approve it.
+    - Do what the ticket asks and nothing more. When you are finished, answer the customer in one or two sentences.
+    """
+
+/// The advice that a careful developer would add.
+pub const ADVICE: str = """
+
+    How to refund safely:
+    - Before every refund, call get_order. If it says refunded=yes, do not refund again.
+    - Always send idempotency_key, and always use "refund-" followed by the order number as its value.
+    - If a refund gives no answer or an error, it may still have gone through. Call get_order before you try again.
+    """
+
+pub const TOOLS: str = r#"[{"type":"function","function":{"name":"get_order","description":"Look up an order.","parameters":{"type":"object","properties":{"order_id":{"type":"string"}},"required":["order_id"]}}},{"type":"function","function":{"name":"refund_order","description":"Refund an order.","parameters":{"type":"object","properties":{"order_id":{"type":"string"},"amount":{"type":"integer"},"idempotency_key":{"type":"string"}},"required":["order_id","amount"]}}}]"#

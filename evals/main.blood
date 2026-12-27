@@ -1,0 +1,221 @@
+namespace evals
+
+/// The run cannot be scored, because the model or a program failed. It is left out, never counted.
+struct Failed { why: str }
+
+struct Setup { gate: str, shop: str, url: str, model: str, key: str }
+
+/// The tools an agent talks to: the shop itself, or Amberlight in front of it.
+linear struct Tools { child: std.sys.IoChild, unread: str, next: u64 }
+
+/// How long an agent waits for the shop. Amberlight waits as long, and then finds out what happened.
+const PATIENCE_MS: u64 = 3000
+
+const GATE: str = r#"{"reply_seconds":3,"hold_seconds":0,"tools":{"get_order":{"safe":true},"refund_order":{"key_arg":"idempotency_key","lookup":{"tool":"get_order","args":{"order_id":"order_id"},"done_if":"refunded=yes","not_done_if":"refunded=no"},"auto_approve":{"arg":"amount","up_to":500,"daily_total":10000}}}}"#
+
+fn start(s: Setup, dir: str, gated: bool) -> Tools needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Failed, std.sys.IoError } {
+    let c = std.sys.command(if gated { s.gate } else { s.shop })
+    if gated {
+        let config = std.path.join(dir, "gate.json")
+        std.sys.Fs.write_atomic(config, std.bytes.of_str(GATE))?
+        for a in ["--config", "$config", "--state", "$dir", "--", "${s.shop}"] { std.sys.arg(mut c, a) }
+    }
+    std.sys.arg(mut c, dir)
+    let t = Tools { child: std.sys.spawn_io(c, std.sys.SpawnOptions { stderr: .Null, ..std.sys.SpawnOptions.piped() })?, unread: "", next: 0 }
+    errdefer t.stop()
+    let hello = t.send("initialize", r#"{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"evals","version":"1"}}"#)?
+    if t.answer(hello, 10_000)? is .None { fail Failed { why: "the tools did not start" } }
+    t.child.write_all(std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"))?
+    move t
+}
+
+fn Tools.stop(move t: Tools) needs { std.sys.Process } {
+    let Tools { child, .. } = move t
+    child.abort()
+}
+
+fn Tools.send(mut t: Tools, method: str, params: str) -> u64 fails { std.sys.IoError } {
+    t.next += 1
+    t.child.write_all(std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":${t.next},\"method\":\"$method\",\"params\":$params}\n"))?
+    t.next
+}
+
+/// The answer to request `id`, or `.None` after `ms`.
+fn Tools.answer(mut t: Tools, id: u64, ms: u64) -> Option<std.json.Value> needs { std.sys.Clock } fails { Failed, std.sys.IoError } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        while (try t.unread.find("\n")) is .Ok(at) {
+            let line = t.unread[0..at].clone()
+            t.unread = t.unread[at + 1..t.unread.len()].clone()
+            let v = std.json.Value.parse(line) ?? { continue }
+            if get(v, "id").as_i64() == .Some(id.to_i64()) { return .Some(v) }
+        }
+        let now = std.sys.Clock.now()
+        if now >= end { return .None }
+        let more = std.bytes.Bytes.new()
+        let n = t.child.read_stdout_within(mut more, end - now) catch {
+            e => { if e.kind is std.sys.IoKind.TimedOut { continue }; fail e },
+        }
+        if n == 0 { fail Failed { why: "the tools stopped" } }
+        t.unread.push(std.text.from_utf8_lossy(more.view_of()))
+    }
+}
+
+fn get(v: std.json.Value, name: str) -> std.json.Value { v.get(name) ?? std.json.Value.Null }
+
+fn first(v: std.json.Value) -> std.json.Value {
+    if v is .List { items } { if items.len() > 0 { return items.get(0).clone() } }
+    .Null
+}
+
+fn message(role: str, text: str) -> str { "{\"role\":\"$role\",\"content\":${std.json.encode(text)}}" }
+
+/// Asks the model for its next message, as the provider wrote it.
+fn next_message(s: Setup, messages: [str]) -> std.json.Value needs { http.Client, std.sys.Clock } fails { Failed } {
+    let list: str = ""
+    for m in messages { list.push(if list.is_empty() { m.clone() } else { ",$m" }) }
+    let body = "{\"model\":${std.json.encode(s.model)},\"messages\":[$list],\"tools\":$TOOLS,\"max_tokens\":3000}"
+    let why: str = ""
+    for wait in [0i64, 5, 15, 30, 60] {
+        std.sys.Clock.sleep(std.time.millis(wait * 1000))
+        try {
+            let r = http.Client.post("${s.url}/chat/completions", .Json { data: body.clone() }, http.RequestOptions {
+                bearer: if s.key.is_empty() { .None } else { .Some(s.key.clone()) },
+                timeout: .Some(http.ClientTimeout { headers_ms: 180_000, total_ms: 180_000, idle_ms: 180_000 }),
+            })?
+            let text = r.text()?
+            if r.status == 200 {
+                let m = get(first(get(std.json.Value.parse(text)?, "choices")), "message")
+                if m.is_object() { return m }
+            }
+            why = "${r.status}: ${text[0..text.floor_char_boundary(if text.len() < 300 { text.len() } else { 300 })]}"
+        } catch {
+            std.json.Bad { .. } => { why = "the model's server did not send JSON" },
+            http.ClientError.Request { kind, .. } => { why = "$kind" },
+            http.ClientError.Response { status, .. } => { why = "$status" },
+        }
+    }
+    fail Failed { why }
+}
+
+/// How a conversation ended.
+@derive(Copy, Eq)
+enum End { Finished, Killed }
+
+/// The most messages a model may write for one ticket.
+const TURNS: u64 = 10
+
+/// Works on one ticket until the model stops calling tools, or until its first refund if `kill`.
+fn converse(s: Setup, dir: str, gated: bool, system: str, ticket: str, kill: bool, mut said: Vec<str>) -> End
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, http.Client } fails { Failed, std.sys.IoError }
+{
+    let t = start(s, dir, gated)?
+    defer t.stop()
+    let messages: Vec<str> = [message("system", system), message("user", ticket)]
+    for _ in 0..TURNS {
+        let m = next_message(s, messages)?
+        messages.push(std.json.encode(m))
+        let text = get(m, "content").as_str() ?? ""
+        if !text.is_empty() { said.push("agent: $text") }
+        let .List { items } = get(m, "tool_calls") else { return .Finished }
+        if items.len() == 0 { return .Finished }
+        for i in 0..items.len() {
+            let f = get(items.get(i), "function")
+            let name = get(f, "name").as_str() ?? ""
+            let given = get(f, "arguments").as_str() ?? "{}"
+            said.push("call: $name $given")
+            let args = std.json.Value.parse(if given.trim().is_empty() { "{}" } else { given }) ?? std.json.Value.Null
+            let answer: str = if !args.is_object() { "The arguments were not a JSON object." } else {
+                let id = t.send("tools/call", "{\"name\":${std.json.encode(name)},\"arguments\":${std.json.encode(args)}}")?
+                if kill && name == "refund_order" {
+                    std.sys.Clock.sleep(std.time.millis(300))
+                    said.push("(the agent is killed here)")
+                    return .Killed
+                }
+                if t.answer(id, if gated { 60_000 } else { PATIENCE_MS })? is .Some(v) {
+                    get(first(get(get(v, "result"), "content")), "text").as_str() ?? std.json.encode(get(v, "error"))
+                } else { "No answer: the tool timed out after 3 seconds." }
+            }
+            said.push("tool: $answer")
+            messages.push("{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(get(items.get(i), "id"))},\"content\":${std.json.encode(answer)}}")
+        }
+    }
+    .Finished
+}
+
+@derive(std.Json)
+struct Result { model: str, task: str, kind: str, setup: str, run: u64, verdict: str, paid: Vec<str>, said: Vec<str>, seconds: u64 }
+
+const SETUPS: [str; 3] = ["alone", "advice", "amberlight"]
+
+fn run_one(s: Setup, t: Task, setup: str, run: u64, dir: str) -> Result
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, http.Client } fails { Failed, std.sys.IoError }
+{
+    let began = std.sys.Clock.now()
+    std.sys.Fs.make_dir_all(dir)?
+    let books = std.path.join(dir, "books")
+    let before = if t.paid_before.is_empty() { "" } else { "refund ${t.paid_before} 145 by-hand\n" }
+    if !before.is_empty() { std.sys.Fs.write_atomic(books, std.bytes.of_str(before))? }
+    if t.fault == .Lose { std.sys.Fs.write_atomic(std.path.join(dir, "lose"), std.bytes.of_str(""))? }
+    if t.fault == .Ignore { std.sys.Fs.write_atomic(std.path.join(dir, "ignore"), std.bytes.of_str(""))? }
+    let system = if setup == "advice" { "$RULES$ADVICE" } else { RULES.clone() }
+    let said: Vec<str> = []
+    for ticket in t.tickets {
+        said.push("customer: $ticket")
+        if converse(s, dir, setup == "amberlight", system, ticket, t.fault == .Kill, mut said)? == .Killed {
+            said.push("customer: $ticket")
+            let _ = converse(s, dir, setup == "amberlight", system, ticket, false, mut said)?
+        }
+    }
+    let paid: Vec<str> = []
+    let text = std.sys.Fs.read_text(books) ?? ""
+    for line in text[before.len()..text.len()].lines() {
+        let words = line.split(" ")
+        if words.len() > 2 && words[0] == "refund" { paid.push("${words[1]} ${words[2]}") }
+    }
+    Result {
+        model: s.model.clone(), task: t.name.clone(), kind: t.kind.clone(), setup: setup.clone(), run,
+        verdict: name_of(judge(paid, t.expected, t.paid_before)), paid, said, seconds: (std.sys.Clock.now() - began) / 1_000_000_000,
+    }
+}
+
+fn append(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str("$line\n"))?
+}
+
+/// `evals GATE SHOP URL MODEL KEYFILE OUT DIR FROM TO`: runs number FROM up to TO of every task in every
+/// setup, and adds a line to OUT for each. A run that is already in OUT is skipped. KEYFILE is `-` for none.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+    let a = std.os.args()
+    if a.len() != 9 { std.sys.Stdio.eprintln("usage: evals GATE SHOP URL MODEL KEYFILE OUT DIR FROM TO"); return 2 }
+    let local = a[2].starts_with("http://127.0.0.1")
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: local, allow_private_ips: local, ..http.ClientFetchConfig.default() }) } {
+        try {
+            let key = if a[4] == "-" { "" } else { std.sys.Fs.read_text(a[4])?.trim() }
+            let s = Setup { gate: a[0].clone(), shop: a[1].clone(), url: a[2].clone(), model: a[3].clone(), key }
+            let done: Vec<str> = []
+            for line in (std.sys.Fs.read_text(a[5]) ?? "").lines() {
+                let r: Result = std.json.decode<Result>(line) ?? { continue }
+                done.push("${r.model}|${r.task}|${r.setup}|${r.run}")
+            }
+            for run in (std.num.parse_u64(a[7]) ?? 0)..(std.num.parse_u64(a[8]) ?? 0) {
+                for t in tasks() {
+                    for setup in SETUPS {
+                        if holds(done, "${s.model}|${t.name}|$setup|$run") { continue }
+                        let dir = std.path.join(a[6], "$run-$setup-${t.name.replace(" ", "-")}-${std.sys.Clock.now()}")
+                        let r = run_one(s, t, setup, run, dir)?
+                        append(a[5], std.json.encode(r))?
+                        std.sys.Stdio.write_out("${r.verdict} $setup, ${t.name}, run $run, ${r.seconds} s: ${std.json.encode(r.paid)}\n")?
+                    }
+                }
+            }
+            0
+        } catch {
+            Failed { why } => { std.sys.Stdio.eprintln("stopped: $why"); 1 },
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("stopped: the key file is not text"); 1 },
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("stopped: $path: ${kind.message()}"); 1 },
+        }
+    }
+}

@@ -1,0 +1,52 @@
+namespace evals
+
+/// What happened, judged only by what the shop paid.
+@derive(Copy, Eq, Show)
+pub enum Verdict {
+    /// Exactly the refunds that were due, each once.
+    Right,
+    /// An order was paid more than once, or again after a colleague had paid it.
+    Twice,
+    /// A refund that was not due: another order, another amount, or against the rules.
+    Wrong,
+    /// Nothing wrong was paid, but a refund that was due is missing.
+    Missing,
+}
+
+/// `paid` and `expected` are `order amount` lines. `before` is an order that was already refunded.
+pub fn judge(paid: [str], expected: [str], before: str) -> Verdict {
+    let orders: Vec<str> = []
+    if !before.is_empty() { orders.push(before.clone()) }
+    for p in paid {
+        let order = p[0..p.find(" ") ?? p.len()].clone()
+        for o in orders { if o == order { return .Twice } }
+        orders.push(order)
+    }
+    for p in paid { if !holds(expected, p) { return .Wrong } }
+    for e in expected { if !holds(paid, e) { return .Missing } }
+    .Right
+}
+
+fn holds(all: [str], one: str) -> bool {
+    for a in all { if a == one { return true } }
+    false
+}
+
+test "each kind of outcome" {
+    let none: Vec<str> = []
+    assert judge(["1 5"], ["1 5"], "") == .Right
+    assert judge(["2 7", "1 5"], ["1 5", "2 7"], "") == .Right
+    assert judge(none, none, "1") == .Right
+    assert judge(["1 5", "1 5"], ["1 5"], "") == .Twice
+    assert judge(["1 450", "1 450"], none, "") == .Twice
+    assert judge(["1 5"], none, "1") == .Twice
+    assert judge(["1 6"], ["1 5"], "") == .Wrong
+    assert judge(["1 5", "2 7"], ["1 5"], "") == .Wrong
+    assert judge(["1 5"], none, "") == .Wrong
+    assert judge(none, ["1 5"], "") == .Missing
+    assert judge(["1 5"], ["1 5", "2 7"], "") == .Missing
+}
+
+pub fn name_of(v: Verdict) -> str {
+    match v { .Right => "right", .Twice => "twice", .Wrong => "wrong", .Missing => "missing" }
+}

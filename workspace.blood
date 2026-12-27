@@ -1,6 +1,6 @@
 Workspace {
     toolchain: "0.0.23"
-    members: ["hello", "core", "checker", "web", "shell", "bank", "gate", "shop", "proxy_test"]
+    members: ["hello", "core", "checker", "web", "shell", "bank", "gate", "shop", "proxy_test", "evals"]
     // What Blood's own http package needs. Amberlight itself never uses TLS.
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] },
