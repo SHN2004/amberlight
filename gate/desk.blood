@@ -1,5 +1,9 @@
 namespace gate
 
+/// What a named person decided, and when.
+@derive(Eq, std.Json)
+pub struct Decision { pub mark: shell.Mark, pub by: str, pub at: i64 }
+
 /// One request, summed up from its log records.
 @derive(Eq, std.Json)
 pub struct Entry {
@@ -13,6 +17,7 @@ pub struct Entry {
     pub at: i64,
     pub result: str,
     pub looked_up: bool,
+    pub decisions: Vec<Decision>,
 }
 
 // shortcut: reads the whole log for every change, which is fine for thousands of requests; start a
@@ -25,7 +30,7 @@ pub fn entries(records: [shell.Record]) -> Vec<Entry> {
             let _ = where.insert(r.id.clone(), out.len())
             out.push(Entry {
                 id: r.id.clone(), tool: r.tool.clone(), args: r.args.clone(), key: r.key.clone(),
-                mark: r.mark, opened_at: r.at, at: r.at, result: "", looked_up: false,
+                mark: r.mark, opened_at: r.at, at: r.at, result: "", looked_up: false, decisions: [],
             })
         } else {
             let i = where.get(r.id) ?? { continue }
@@ -33,6 +38,7 @@ pub fn entries(records: [shell.Record]) -> Vec<Entry> {
             out[i].at = r.at
             out[i].result = r.result.clone()
             out[i].looked_up = r.looked_up
+            if !r.by.is_empty() { out[i].decisions.push(Decision { mark: r.mark, by: r.by.clone(), at: r.at }) }
         }
     }
     out
@@ -160,7 +166,8 @@ pub enum Inbox {
     Cancel(str),
     /// The server is ready for Amberlight's own requests.
     Ready,
-    Choose { id: str, choice: Choice },
+    /// `by` is empty when the choice came from the link printed at the start.
+    Choose { id: str, choice: Choice, by: str },
     Stop,
 }
 
@@ -211,8 +218,8 @@ pub fn Desk.take(mut d: Desk, move message: Inbox)
                 carry_on(mut d, e)?
             }
         },
-        .Choose { id, choice } => {
-            if entry(d, id) is .Some(e) { choose(mut d, e, choice)? }
+        .Choose { id, choice, by } => {
+            if entry(d, id) is .Some(e) { choose(mut d, e, choice, by)? }
         },
         .Stop => {},
     }
@@ -247,7 +254,7 @@ fn expire(mut d: Desk) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoErr
         if now - e.at < lifetime(d, e.tool) { continue }
         let config = d.settings.rule(e.tool).config()
         if e.mark == shell.Mark.Opened || e.mark == shell.Mark.Approved {
-            let _ = shell.close(mut d.log, e.id, .Expired, config)?
+            let _ = shell.close(mut d.log, e.id, .Expired, "", config)?
         }
         // It may have run, so it cannot expire. It must not be sent again this late either.
         if e.mark == shell.Mark.Noted { let _ = shell.give_up(mut d.log, e.id, config)? }
@@ -293,7 +300,7 @@ fn cancel(mut d: Desk, rpc: str) needs { std.sys.Fs, std.sys.Clock } fails { std
         let wanted = false
         for w in d.waiters { if w.id == id { wanted = true } }
         if wanted { continue }
-        if entry(d, id) is .Some(e) { let _ = shell.close(mut d.log, id, .Cancelled, d.settings.rule(e.tool).config())? }
+        if entry(d, id) is .Some(e) { let _ = shell.close(mut d.log, id, .Cancelled, "", d.settings.rule(e.tool).config())? }
     }
 }
 
@@ -302,17 +309,17 @@ fn look(req: shell.Request) needs { shell.Target } {
     let _ = shell.Target.happened(req) catch { shell.NoReply {} => .None }
 }
 
-fn choose(mut d: Desk, e: Entry, choice: Choice)
+fn choose(mut d: Desk, e: Entry, choice: Choice, by: str)
     needs { std.sys.Fs, std.sys.Clock, shell.Target } fails { std.sys.IoError }
 {
     let config = d.settings.rule(e.tool).config()
     match choice {
-        .Deny => { let _ = shell.close(mut d.log, e.id, .Denied, config)? },
-        .Clear => shell.clear(mut d.log, e.id)?,
+        .Deny => { let _ = shell.close(mut d.log, e.id, .Denied, by, config)? },
+        .Clear => shell.clear(mut d.log, e.id, by)?,
         .LookAgain => look(request_of(e)),
         .Approve => {
             // Without a clear answer the request keeps waiting, and the dashboard says why.
-            shell.approve(mut d.log, request_of(e), config) catch {
+            shell.approve(mut d.log, request_of(e), by, config) catch {
                 shell.NoReply {} => return,
                 std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
             }

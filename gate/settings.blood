@@ -41,11 +41,40 @@ pub struct Settings {
     pub hold_seconds: i64 = 45,
     /// Tool name to `Rule`.
     pub tools: std.json.Value = .Null,
+    /// Name to the hash of that person's secret, as `--new-approver` prints it. If anyone is listed,
+    /// only they can decide.
+    pub approvers: std.json.Value = .Null,
 }
+
+pub struct Approver { pub name: str, pub hash: str }
+
+fn approvers(v: std.json.Value) -> Vec<Approver> fails { std.json.Bad } {
+    let out: Vec<Approver> = []
+    if v.is_null() { return out }
+    let .Object { keys, values } = v else { fail wrong("\"approvers\" to be names and hashes") }
+    for i in 0..keys.len() {
+        let name = keys.get(i).clone()
+        let hash = values.get(i).as_str() ?? ""
+        if name.trim().is_empty() { fail wrong("a name for every approver") }
+        let hex = hash.len() == 64
+        for b in std.bytes.of_str(hash) { if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { hex = false } }
+        if !hex { fail wrong("the hash that --new-approver printed for $name") }
+        for other in out {
+            if other.name == name || other.hash == hash { fail wrong("$name to have a name and a hash of their own") }
+        }
+        out.push(Approver { name, hash })
+    }
+    out
+}
+
+fn wrong(expected: str) -> std.json.Bad { std.json.Bad { at: 0, field: .None, expected: expected.clone(), found: .Null } }
+
+pub fn Settings.people(s: Settings) -> Vec<Approver> { approvers(s.approvers) ?? [] }
 
 /// Reads the settings and checks every tool's rule, so a typo is found at the start.
 pub fn read_settings(text: str) -> Settings fails { std.json.Bad } {
     let s: Settings = std.json.decode<Settings>(text)?
+    let _ = approvers(s.approvers)?
     if s.tools is .Object { values, .. } {
         for i in 0..values.len() {
             let rule: Rule = std.json.decode<Rule>(std.json.encode(values.get(i)))?

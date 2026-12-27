@@ -1,6 +1,6 @@
 namespace gate
 
-const USAGE: str = "usage: amberlight [--config FILE] [--state DIR] [--port N] -- SERVER [ARGUMENTS]"
+const USAGE: str = "usage: amberlight [--config FILE] [--state DIR] [--port N] -- SERVER [ARGUMENTS]\n       amberlight --new-approver NAME"
 
 struct Options { config: str, state: str, port: u16, command: Vec<str> }
 
@@ -48,6 +48,23 @@ fn default_state(command: [str]) -> str needs { std.sys.Env, std.sys.Fs } fails 
     std.path.join(base, "amberlight/$folder")
 }
 
+/// Makes a personal link. Only its hash goes into the settings, so reading them lets nobody approve.
+fn new_approver(name: str) needs { std.sys.Random, std.sys.Stdio } fails { Stop } {
+    if name.trim().is_empty() { fail Stop { why: USAGE.clone() } }
+    let secret = random_hex()?
+    std.sys.Stdio.write_out("""
+        Add this to "approvers" in the settings file, then restart Amberlight:
+          ${std.json.encode(name)}: "${hash_of(secret)}"
+        Send this link only to $name, with your own address in it. It is not shown again:
+          https://YOUR-ADDRESS/?token=$secret
+
+        """) catch { e => fail Stop { why: "$e" } }
+}
+
+fn random_hex() -> str needs { std.sys.Random } fails { Stop } {
+    std.enc.hex_str(std.sys.Random.bytes(24) catch { _ => fail Stop { why: "no random numbers" } })
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll } {
     provide { std.tasks.PoolTasks } {
         try { run()? } catch { Stop { why } => { std.sys.Stdio.eprintln("amberlight: $why"); 2 } }
@@ -55,7 +72,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Rand
 }
 
 fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Stop } {
-    let o = options(std.os.args())?
+    let args = std.os.args()
+    if args.len() == 2 && args[0] == "--new-approver" { new_approver(args[1])?; return 0 }
+    let o = options(args)?
     let settings = if o.config.is_empty() { Settings {} } else {
         let text = std.sys.Fs.read_text(o.config) catch { _ => fail Stop { why: "cannot read ${o.config}" } }
         read_settings(text) catch { std.json.Bad { at, expected, .. } => fail Stop { why: "${o.config}: expected $expected at byte $at" } }
@@ -71,14 +90,22 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, s
         shell.Damaged { line } => fail Stop { why: "$state/log is damaged at line $line, so nothing in it can be trusted" },
     }
     defer desk.close()
-    let token = std.enc.hex_str(std.sys.Random.bytes(24) catch { _ => fail Stop { why: "no random numbers" } })
+    let people = settings.people()
+    let token = random_hex()?
     let prefix = "amberlight-${std.enc.hex_str(std.sys.Random.bytes(12) catch { _ => fail Stop { why: "no random numbers" } })}-"
 
     let listener = http.listen(o.port) catch { e => fail Stop { why: "$e" } }
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener) catch { e => fail Stop { why: "$e" } }
 
-    std.sys.Stdio.eprintln("amberlight: approve calls at http://127.0.0.1:$port/?token=$token")
+    if people.is_empty() {
+        std.sys.Stdio.eprintln("amberlight: approve calls at http://127.0.0.1:$port/?token=$token")
+    } else {
+        let names: str = ""
+        for p in people { names.push(if names.is_empty() { p.name.clone() } else { ", ${p.name}" }) }
+        std.sys.Stdio.eprintln("amberlight: only these people can approve calls, with their own links: $names")
+        std.sys.Stdio.eprintln("amberlight: the dashboard is at http://127.0.0.1:$port/${if o.port == 0 { " until it stops; use --port to keep the address" } else { "" }}")
+    }
     std.sys.Stdio.eprintln("amberlight: keeping records in $state")
 
     let queue = std.sync.Channel.unbounded<Outgoing>()
@@ -115,7 +142,7 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, s
             let _: Option<()> = try listen_to_client(settings, out, post, meta)
         }
         let board = fork {
-            provide { Dashboard(token, picture, post) } {
+            provide { Dashboard(token, people, picture, post) } {
                 let _: Option<()> = try http.serve_on(listener, http.ServeOptions {}, { _ => .Continue })
             }
             std.sys.Stdio.eprintln("amberlight: the dashboard stopped, so nothing can be approved")

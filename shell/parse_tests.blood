@@ -22,3 +22,9 @@ test "one changed bit anywhere but the last line break is refused" {
         }
     }
 }
+
+test "a record from before names were kept still opens" {
+    let json = r#"{"id":"a","mark":"Approved","tool":"","args":"","key":"","result":"","looked_up":false,"at":7}"#
+    let r = parse(std.bytes.of_str("${std.hash.crc32(std.bytes.of_str(json))} $json\n"))?.records
+    assert r[0] == Record { id: "a", mark: .Approved, at: 7 }
+}

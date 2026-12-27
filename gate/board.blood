@@ -3,8 +3,25 @@ namespace gate
 @derive(std.Json)
 struct Choose { id: str, choice: Choice }
 
-/// The dashboard. Every address needs this run's token.
-pub layer Dashboard(token: str, picture: std.sync.Shared<std.sync.Mutex<str>>, inbox: std.sync.Sink<Inbox>): http.App {
+pub fn hash_of(secret: str) -> str {
+    let out = [0u8; 32]
+    std.crypto.sha256_into(std.bytes.of_str(secret), mut out)
+    std.enc.hex_str(out)
+}
+
+/// Whose link carries `given`, or `.None` if nobody's. The link printed at the start has no name, and
+/// it works only while no approvers are listed.
+pub fn who(given: str, token: str, people: [Approver]) -> Option<str> {
+    if people.is_empty() {
+        return if !token.is_empty() && std.crypto.ct_eq(std.bytes.of_str(given), std.bytes.of_str(token)) { .Some("") } else { .None }
+    }
+    let hash = hash_of(given)
+    for p in people { if std.crypto.ct_eq(std.bytes.of_str(hash), std.bytes.of_str(p.hash)) { return .Some(p.name.clone()) } }
+    .None
+}
+
+/// The dashboard. Every address needs this run's token or an approver's secret.
+pub layer Dashboard(token: str, people: Vec<Approver>, picture: std.sync.Shared<std.sync.Mutex<str>>, inbox: std.sync.Sink<Inbox>): http.App {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0)?
         b.add(.Get, "/requests", 1)?
@@ -16,8 +33,8 @@ pub layer Dashboard(token: str, picture: std.sync.Shared<std.sync.Mutex<str>>, i
             // Only the page itself takes the token from its address, so no other site can post a choice.
             if req.route_id() == 0 && query.starts_with("token=") { query[6..query.len()].clone() } else { "" }
         }
-        if !std.crypto.ct_eq(std.bytes.of_str(given), std.bytes.of_str(token)) {
-            return http.Response.text(403, "Open the address that Amberlight printed when it started.\n")
+        let .Some(by) = who(given, token, people) else {
+            return http.Response.text(403, "Open your own approver link, or the address that Amberlight printed when it started.\n")
         }
         if http.unmatched_response(req) is .Some(other) { return other }
         let made = match req.route_id() {
@@ -26,7 +43,7 @@ pub layer Dashboard(token: str, picture: std.sync.Shared<std.sync.Mutex<str>>, i
             1 => http.Response.text(200, std.sync.Shared.with_mutex<str, str>(picture) { mut p => p.clone() }).with_content_type("application/json"),
             _ => {
                 let c: Choose = try { req.json<Choose>()? } catch { http.Answered { .. } => return http.Response.text(400, "not a choice\n") }
-                let _ = inbox.send(.Choose { id: c.id, choice: c.choice })
+                let _ = inbox.send(.Choose { id: c.id, choice: c.choice, by })
                 http.Response.text(202, "ok\n")
             },
         }

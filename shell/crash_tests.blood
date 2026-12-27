@@ -87,7 +87,7 @@ fn live(config: core.Config) -> core.Phase needs { std.sys.Fs, std.sys.Clock, Ta
     let log = Log.open("/gate/log")?
     defer log.close()
     open(mut log, request(), "")?
-    approve(mut log, request(), config)?
+    approve(mut log, request(), "", config)?
     settle(mut log, request(), config)?
 }
 
@@ -212,8 +212,8 @@ test "two requests for one order pay once" {
         let other = Request { id: "refund-43", ..request() }
         open(mut log, request(), "")?
         open(mut log, other, "")?
-        approve(mut log, request(), config)?
-        approve(mut log, other, config)?
+        approve(mut log, request(), "", config)?
+        approve(mut log, other, "", config)?
         assert settle(mut log, request(), config)? == core.Phase.Done
         assert settle(mut log, other, config)? == core.Phase.Done
         assert World.get().paid == 1
@@ -252,8 +252,8 @@ test "a denied, cancelled or expired request never runs, and a paid one cannot b
                     let log = Log.open("/gate/log")?
                     defer log.close()
                     open(mut log, request(), "")?
-                    if approved { approve(mut log, request(), config)? }
-                    assert close(mut log, "refund-42", why, config)?
+                    if approved { approve(mut log, request(), "", config)? }
+                    assert close(mut log, "refund-42", why, "", config)?
                 }
                 assert live(config)? == core.Phase.Closed
                 assert World.get().paid == 0
@@ -265,7 +265,7 @@ test "a denied, cancelled or expired request never runs, and a paid one cannot b
         let _ = live(config_for(.Final))?
         let log = Log.open("/gate/log")?
         defer log.close()
-        assert !close(mut log, "refund-42", .Cancelled, config_for(.Final))?
+        assert !close(mut log, "refund-42", .Cancelled, "", config_for(.Final))?
         let last = log.records.get(log.records.len() - 1)?
         assert last.result == "refunded" && !last.looked_up
     }

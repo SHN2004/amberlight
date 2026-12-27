@@ -21,14 +21,17 @@ fn start(s: Setup) -> Gate needs { std.sys.Process, std.sys.Clock } fails { Fail
         text = std.text.from_utf8_lossy(said.view_of())
     }
     let from = text.find("http://") ?? 0
-    let mark = text.find("/?token=") ?? 0
-    g.url = text[from..mark].clone()
-    g.token = text[mark + 8..mark + 56].clone()
+    let rest = text[from + 7..text.len()].clone()
+    g.url = "http://${rest[0..rest.find("/") ?? 0]}"
+    // With approvers, no link is printed.
+    if has(text, "/?token=") { g.token = token_in(text) }
     g.send(r#"{"jsonrpc":"2.0","id":"hello","method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#)?
     let _ = g.answer("hello", 5000)?
     g.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)?
     move g
 }
+
+fn token_in(text: str) -> str { let at = (text.find("/?token=") ?? 0) + 8; text[at..at + 48].clone() }
 
 fn Gate.kill(move g: Gate) needs { std.sys.Process } {
     let Gate { child, .. } = move g
@@ -175,6 +178,56 @@ fn rules(base: Setup) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.C
     expect(denied == .Some(403), "the dashboard answered without the token")?
 }
 
+/// Makes a personal link and returns its secret and the line for the settings.
+fn invite(s: Setup, name: str) -> (str, str) needs { std.sys.Process } fails { Failed, std.sys.IoError } {
+    let c = std.sys.command(s.gate)
+    for a in ["--new-approver", "$name"] { std.sys.arg(mut c, a) }
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?
+    defer child.abort()
+    let said = std.bytes.Bytes.new()
+    let text: str = ""
+    while !has(text, "/?token=") || !text.ends_with("\n") {
+        if child.read_stdout_within(mut said, 5_000_000_000)? == 0 { break }
+        text = std.text.from_utf8_lossy(said.view_of())
+    }
+    for line in text.lines() { if has(line, "\"$name\": ") { return (token_in(text), line.trim()) } }
+    fail Failed { why: "no personal link: $text" }
+}
+
+/// Personal links: who decided is kept through a kill, and a removed person's link stops working.
+fn names(base: Setup) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } fails { Failed, std.sys.IoError } {
+    let s = fresh(base, "names")?
+    let priya = invite(s, "Priya")?
+    let sam = invite(s, "Sam")?
+    s.config = std.path.join(s.dir, "gate.json")
+    std.sys.Fs.write_atomic(s.config, std.bytes.of_str("{\"approvers\":{${priya.1},${sam.1}}}"))?
+    {
+        let g = start(s)?
+        defer g.kill()
+        expect(g.token.is_empty(), "a link without a name was printed")?
+        g.token = sam.0.clone()
+        g.call("a", "send_voucher", r#"{"order_id":"1"}"#)?
+        g.choose(g.newest("Opened")?, "Deny")?
+        expect(has(g.answer("a", 5000)?, "denied"), "a named person could not deny")?
+        g.token = priya.0.clone()
+        g.call("b", "send_voucher", r#"{"order_id":"2"}"#)?
+        g.choose(g.newest("Opened")?, "Approve")?
+        expect(has(g.answer("b", 5000)?, "sent a voucher"), "a named person could not approve")?
+    }
+    std.sys.Fs.write_atomic(s.config, std.bytes.of_str("{\"approvers\":{${priya.1}}}"))?
+    let g = start(s)?
+    defer g.kill()
+    for bad in ["${sam.0}", "", "x"] {
+        let status: Option<u16> = try { http.Client.get("${g.url}/requests", http.RequestOptions { headers: [("x-gate-token", bad.clone())] })?.status }
+        expect(status == .Some(403), "a removed or unknown link still works")?
+    }
+    g.token = priya.0.clone()
+    let _ = g.newest("Done")?
+    let all = std.json.encode(g.requests()?)
+    expect(has(all, "\"mark\":\"Approved\",\"by\":\"Priya\""), "who approved was lost: $all")?
+    expect(has(all, "\"mark\":\"Denied\",\"by\":\"Sam\""), "who denied was lost: $all")?
+}
+
 fn expiry(base: Setup) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } fails { Failed, std.sys.IoError } {
     let s = fresh(base, "expiry")?
     s.config = std.path.join(s.dir, "gate.json")
@@ -249,6 +302,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         try {
             rules(base)?
             std.sys.Stdio.write_out("waiting, repeats, changed arguments, deny, cancel and unclear messages: ok\n")?
+            names(base)?
+            std.sys.Stdio.write_out("personal links and names, also after a kill: ok\n")?
             expiry(base)?
             std.sys.Stdio.write_out("expiry: ok\n")?
             hopeless(base)?

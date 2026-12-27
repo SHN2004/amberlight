@@ -19,6 +19,8 @@ pub struct Record {
     /// What the tool answered, or what the lookup said if `looked_up`.
     pub result: str = "",
     pub looked_up: bool = false,
+    /// Who decided, for a person's decision made with a personal link.
+    pub by: str = "",
     /// When it was written, in milliseconds since 1970.
     pub at: i64 = 0,
 }

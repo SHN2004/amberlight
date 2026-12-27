@@ -86,6 +86,26 @@ If the agent sends its own key, the key decides what counts as a repeat, and reu
 
 A call is held open for `hold_seconds`, and then the agent is told to ask again with the same arguments. If the client cancels a waiting call, the request is cancelled. If the client closes instead, the request keeps waiting, and you can still approve it after a restart until it expires.
 
+### Let other people approve
+
+By default, the only way in is the link Amberlight prints when it starts, and decisions made with it have no name. To give people their own links, run this for each person:
+
+```sh
+build/amberlight --new-approver Priya
+```
+
+It prints a line for the settings file and a link to send to Priya:
+
+```json
+{ "approvers": { "Priya": "the hash it printed" } }
+```
+
+The settings hold only a hash, so reading them does not let anyone approve. Once anyone is listed, Amberlight stops printing a link of its own, and only the listed people can decide. The records and the dashboard then show who approved, denied or closed each call. To remove someone, delete their line. Changes count after a restart.
+
+Amberlight itself only listens on this computer. To let people in from other computers, start it with a fixed port, such as `--port 8900`, and put something in front that adds HTTPS. With [Tailscale](https://tailscale.com/kb/1242/tailscale-serve), for example, `tailscale serve --bg 8900` makes it reachable inside your private network only. Use the address it shows in place of `YOUR-ADDRESS` in each link. The dashboard is only there while the agent has Amberlight running.
+
+A personal link is not a login. Whoever has Priya's link decides as Priya, so send it privately and replace it if it leaks. Nobody is notified of a new request, so approvers need to keep the page open.
+
 An error from a risky tool does not prove that nothing happened, so Amberlight never treats it as "no". It looks the call up, or sends it again with the same key, at most three times, and then stops and asks a person.
 
 ```sh
@@ -98,6 +118,7 @@ This runs the real programs, kills Amberlight at 120 moments and counts what the
 Known limits:
 
 - Amberlight cannot protect you from an agent that can run commands as you. Such an agent could read the token, change the records or call the server directly.
+- The names in the records are not proof. Someone who can change files as you can change them, or add an approver.
 - Records, including arguments and results, are kept as plain text in `~/.local/state/amberlight/`, one folder for each server command and working folder, which only your user can open. Only one Amberlight can use a folder at a time. Amberlight used to be called blood-gate, and it keeps using a `~/.local/state/blood-gate/` folder that already exists.
 - Records do not know which account the server uses. If you run the same command with test and live accounts, give each its own `--state DIR`. Otherwise they share saved results and unfinished calls.
 - One risky call is sent at a time, so a silent server delays the others.

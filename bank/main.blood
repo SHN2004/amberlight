@@ -25,6 +25,6 @@ fn refund(path: str) -> core.Phase needs { std.sys.Fs, std.sys.Clock, shell.Targ
     let log = shell.Log.open(path)?
     defer log.close()
     shell.open(mut log, req, "")?
-    shell.approve(mut log, req, core.protected())?
+    shell.approve(mut log, req, "", core.protected())?
     shell.settle(mut log, req, core.protected())?
 }

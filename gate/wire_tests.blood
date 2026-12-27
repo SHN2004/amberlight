@@ -66,3 +66,39 @@ test "what counts as a repeat" {
     assert repeated(keyed, call("B", "k"), 999_999, 100) is .Some(_)
     assert repeated(keyed, call("A", "other"), 2001, 100) is .None
 }
+
+test "a personal link gives its owner's name and turns the printed link off" {
+    let people = [Approver { name: "Priya", hash: hash_of("p") }, Approver { name: "Sam", hash: hash_of("s") }]
+    assert who("p", "printed", people) == .Some("Priya")
+    assert who("s", "printed", people) == .Some("Sam")
+    // The hash is in the settings for anyone to read, so it must not open anything itself.
+    for bad in ["", "printed", "x", people[0].hash.clone()] { assert who(bad, "printed", people) is .None }
+    let nobody: Vec<Approver> = []
+    assert who("printed", "printed", nobody) == .Some("")
+    for bad in ["", "p"] { assert who(bad, "printed", nobody) is .None }
+    assert who("", "", nobody) is .None
+}
+
+test "a mistake in the approvers is refused at the start" {
+    // SHA-256 of "abc", from the standard's own example.
+    let good = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert hash_of("abc") == good
+    let s = read_settings("{\"approvers\":{\"Priya\":\"$good\"}}")?
+    assert s.people().len() == 1 && s.people()[0].name == "Priya"
+    for bad in [
+        "[\"Priya\"]", "\"Priya\"", "{\"Priya\":\"\"}", "{\"Priya\":1}", "{\" \":\"$good\"}",
+        "{\"Priya\":\"${good[1..64]}\"}", "{\"Priya\":\"${good[1..64]}G\"}", "{\"Priya\":\"$good\",\"Sam\":\"$good\"}",
+    ] {
+        let refused = try { let _ = read_settings("{\"approvers\":$bad}")?; false } catch { std.json.Bad { .. } => true }
+        assert refused
+    }
+}
+
+test "the names of the people who decided stay with a request" {
+    let e = entries([
+        opened(), shell.Record { id: "r", mark: .Approved, by: "Priya", at: 2000 }, shell.Record { id: "r", mark: .Noted, at: 2001 },
+        shell.Record { id: "r", mark: .NeedsPerson, at: 2002 }, shell.Record { id: "r", mark: .Cleared, by: "Sam", at: 3000 },
+    ])
+    assert e[0].decisions == [Decision { mark: .Approved, by: "Priya", at: 2000 }, Decision { mark: .Cleared, by: "Sam", at: 3000 }]
+    assert ended(.Denied)[0].decisions.is_empty()
+}

@@ -55,10 +55,10 @@ pub fn open(mut log: Log, req: Request, key: str) needs { std.sys.Fs, std.sys.Cl
 /// The `Done` record, with what the lookup said.
 fn found(id: str, said: str) -> Record { Record { result: said.clone(), looked_up: true, ..mark(id, .Done) } }
 
-/// Records why a request must never run. Returns whether it was still early enough.
-pub fn close(mut log: Log, id: str, why: Mark, config: core.Config) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+/// Records why a request must never run, and which person said so, if one did. Returns whether it was still early enough.
+pub fn close(mut log: Log, id: str, why: Mark, by: str, config: core.Config) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     if core.step(state_of(log.records, id), .Close, config) is .None { return false }
-    log.append(mark(id, why))?
+    log.append(Record { by: by.clone(), ..mark(id, why) })?
     true
 }
 
@@ -69,19 +69,20 @@ pub fn give_up(mut log: Log, id: str, config: core.Config) -> bool needs { std.s
     true
 }
 
-/// A person has dealt with a request that nobody could settle.
-pub fn clear(mut log: Log, id: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    if state_of(log.records, id).phase == core.Phase.NeedsPerson { log.append(mark(id, .Cleared))? }
+/// The person `by` has dealt with a request that nobody could settle.
+pub fn clear(mut log: Log, id: str, by: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if state_of(log.records, id).phase == core.Phase.NeedsPerson { log.append(Record { by: by.clone(), ..mark(id, .Cleared) })? }
 }
 
-/// Applies a person's approval after asking the tool again.
-pub fn approve(mut log: Log, req: Request, config: core.Config) needs { std.sys.Fs, std.sys.Clock, Target } fails { std.sys.IoError, NoReply } {
+/// Applies the approval of the person `by` after asking the tool again.
+pub fn approve(mut log: Log, req: Request, by: str, config: core.Config) needs { std.sys.Fs, std.sys.Clock, Target } fails { std.sys.IoError, NoReply } {
     let s = state_of(log.records, req.id)
     if s.phase != core.Phase.Ask { return }
     let said = Target.happened(req)?
     if said is .Some(_) { s.hand_payments = 1 }
     if core.step(s, .Approve, config) is .Some(next) {
-        log.append(if next.state.phase == core.Phase.Done { found(req.id, said ?? "") } else { mark(req.id, .Approved) })?
+        let r = if next.state.phase == core.Phase.Done { found(req.id, said ?? "") } else { mark(req.id, .Approved) }
+        log.append(Record { by: by.clone(), ..r })?
     }
 }
 

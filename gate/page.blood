@@ -58,7 +58,7 @@ main { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(18rem, 1fr)
 @media (max-width: 26rem) { .args { grid-template-columns: minmax(0, 1fr); gap: 0; } .args dd { margin-bottom: .5rem; } .choices button { flex: 1 1 100%; } }
 </style>
 <h1>Amberlight</h1>
-<p class="stopped" id="stopped" role="alert" hidden>Amberlight has stopped, so nothing can be approved here. Its address changes each time it starts.</p>
+<p class="stopped" id="stopped" role="alert" hidden>Amberlight does not answer on this link, so nothing can be approved here. It may have stopped, or the link is no longer valid. A personal link works again when Amberlight is back. Otherwise, open the new address it prints when it starts.</p>
 <main>
   <section aria-label="Calls that need you">
     <p class="empty" id="empty">Nothing is waiting. Risky calls stop here until you decide.</p>
@@ -133,7 +133,7 @@ async function choose(card, id, choice) {
   card.querySelectorAll("button").forEach(b => { b.disabled = true; });
   try {
     await fetch("/choose", { method: "POST", headers: { "x-gate-token": token, "content-type": "application/json" }, body: JSON.stringify({ id, choice }) });
-  } catch { /* The next look says that Amberlight has stopped. */ }
+  } catch { /* The next look says that Amberlight does not answer. */ }
   setTimeout(() => card.querySelectorAll("button").forEach(b => { b.disabled = false; }), 2500);
   look();
 }
@@ -143,12 +143,15 @@ function button(card, id, text, choice, main) {
   b.onclick = () => choose(card, id, choice);
   return b;
 }
+const DECIDED = { Approved: "Approved", Done: "Approved", Denied: "Denied", Cleared: "Closed" };
+const decided = e => e.decisions.map(d => DECIDED[d.mark] + " by " + d.by + ", " + new Date(d.at).toLocaleString());
 function draw(card, c) {
   const e = c.entry, unsure = e.mark === "NeedsPerson", waiting = e.mark === "Opened";
   card.className = unsure ? "call unsure" : "call";
   card.replaceChildren(make("div", "left"), make("h2", "tool", e.tool), argsOf(e));
   if (unsure) card.append(make("p", "state", "Nobody can tell whether this call ran, so it was not sent again. Check with the service itself, then close it here."));
   else if (!waiting) card.append(make("p", "state", "Approved, but the server has not given a clear answer yet. It continues when the agent asks again."));
+  for (const line of decided(e)) card.append(make("p", "fact", line));
   if (c.fact.said) {
     const f = make("p", "fact", "The server's own lookup says:");
     f.append(make("q", "", c.fact.said), make("span", "seen"));
@@ -199,7 +202,7 @@ function show(all) {
     const word = e.looked_up ? "Already done" : ENDED[e.mark];
     s.append(make("b", "", e.tool), make("span", e.mark === "Done" ? "ran" : "stopped-word", word),
       make("small", "", fields(e.args).map(([k, v]) => k + " " + v).join(", ")));
-    d.append(s, make("pre", "", new Date(e.at).toLocaleString() + "\n" + (c.answer || (e.mark === "Cleared" ? "A person checked this one." : "It did not run."))));
+    d.append(s, make("pre", "", [new Date(e.at).toLocaleString(), ...decided(e), ""].join("\n") + (c.answer || (e.mark === "Cleared" ? "A person checked this one." : "It did not run."))));
     return d;
   }));
 }
