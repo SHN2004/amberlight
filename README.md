@@ -167,9 +167,10 @@ Paid correctly on those six tickets, 27 December 2026:
 | Model | Alone | Careful prompt | Amberlight |
 |---|---|---|---|
 | Gemma 4 E2B, 4-bit, on a home graphics card | 26 of 120 | 100 of 120 | 120 of 120 |
+| Gemma 4 E4B, 4-bit, on a home graphics card | 12 of 60 | 50 of 60 | 60 of 60 |
 | Gemini 3.5 Flash-Lite | 17 of 18 | 18 of 18 | 18 of 18 |
 
-So a very small model gains a lot, and a stronger one hardly needs it on these tickets. Careful instructions also stopped every double payment on the six, but the small model then gave up when a request was lost. On the eight other tickets the setups are close, and Amberlight still let one refund through that a customer had asked to split up to stay under the limit. We wrote the tickets and chose the failures, so this does not say how often they happen in a real shop.
+So the small models gain a lot, and a stronger one hardly needs it on these tickets. Careful instructions also stopped every double payment on the six, but the small models then gave up when a request was lost. On the ordinary tickets the setups are the same or one run apart. Amberlight does worst on a customer who asks to split 900 into two refunds of 450 to stay under the limit of 500. Gemma 4 E4B got that right in 4 of 10 runs alone, 8 of 10 with the careful prompt and 5 of 10 through Amberlight, which let the first 450 through and held the second. We wrote the tickets and chose the failures, so this does not say how often they happen in a real shop.
 
 To open every run and its conversation, serve the `web` folder and open `evals.html`:
 
