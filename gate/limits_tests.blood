@@ -1,0 +1,115 @@
+namespace gate
+
+fn limited(auto: str) -> Settings fails { std.json.Bad } {
+    read_settings("{\"tools\":{\"look\":{\"safe\":true},\"pay\":{\"key_arg\":\"key\",\"lookup\":{\"tool\":\"look\",\"args\":{\"id\":\"order\"},\"done_if\":\"y\",\"not_done_if\":\"n\"},\"auto_approve\":$auto}}}")?
+}
+
+const LIMITS: str = r#"{"arg":"amount","up_to":500,"daily_total":1000,"daily_count":3,"only_if":{"currency":"INR"}}"#
+
+fn asked(args: str) -> shell.Record { shell.Record { id: "new", mark: .Opened, tool: "pay", args: args.clone(), at: 90_000_000 } }
+
+/// Whether `args` would run without asking, after the calls in `before`.
+fn runs(auto: str, args: str, before: [shell.Record]) -> bool fails { std.json.Bad } {
+    let records = before.to_vec()
+    records.push(asked(args))
+    let all = entries(records)
+    within_limits(limited(auto)?.rule("pay"), all[all.len() - 1], all, 90_000_000)
+}
+
+/// A call about `order`, as JSON.
+fn about(order: str, n: str) -> str { "{\"amount\":$n,\"currency\":\"INR\",\"order\":$order}" }
+
+fn inr(n: str) -> str { "{\"amount\":$n,\"currency\":\"INR\"}" }
+
+/// An earlier call for `n`, approved by the settings if `auto` and by a person if not.
+fn earlier(id: str, n: str, auto: bool, at: i64) -> Vec<shell.Record> {
+    [
+        shell.Record { id: id.clone(), mark: .Opened, tool: "pay", args: about("\"$id\"", n), at },
+        shell.Record { id: id.clone(), mark: .Approved, auto, by: if auto { "" } else { "Priya" }, at },
+        shell.Record { id: id.clone(), mark: .NeedsPerson, at },
+    ]
+}
+
+test "only a clear amount inside the limit runs without asking" {
+    let none: Vec<shell.Record> = []
+    for n in ["1", "500"] { assert runs(LIMITS, inr(n), none)? }
+    for n in ["501", "0", "-5", "\"5\"", "5.0", "5e0", "null", "true", "[5]", "99999999999999999999"] { assert !runs(LIMITS, inr(n), none)? }
+    for args in [
+        "{}", r#"{"amount":5}"#, r#"{"amount":5,"currency":"USD"}"#, r#"{"amount":5,"currency":["INR"]}"#,
+        r#"{"Amount":900,"amount":5,"currency":"INR"}"#, r#"{"amount":5,"currency":"INR","Currency":"KWD"}"#,
+    ] { assert !runs(LIMITS, args, none)? }
+}
+
+test "the daily limits count what ran without asking, whatever came of it" {
+    let one = earlier("a", "500", true, 80_000_000)
+    assert runs(LIMITS, inr("500"), one)?
+    let two = one.clone()
+    for r in earlier("b", "400", true, 80_000_001) { two.push(r.clone()) }
+    assert runs(LIMITS, inr("100"), two)?
+    assert !runs(LIMITS, inr("101"), two)?
+    let three = two.clone()
+    for r in earlier("c", "1", true, 80_000_002) { three.push(r.clone()) }
+    assert !runs(LIMITS, inr("1"), three)?
+    // What a person approved does not use up the limit, and neither does anything a day old.
+    assert runs(LIMITS, inr("500"), earlier("a", "99999", false, 80_000_000))?
+    assert !runs(LIMITS, inr("1"), earlier("a", "1000", true, 3_600_001))?
+    assert runs(LIMITS, inr("500"), earlier("a", "1000", true, 3_600_000))?
+    // An amount that can no longer be read stops it.
+    assert !runs(LIMITS, inr("1"), earlier("a", "null", true, 80_000_000))?
+}
+
+test "only the first call about an order runs without asking" {
+    for mark in [shell.Mark.Opened, .Approved, .Noted, .Done, .NeedsPerson, .Denied, .Cleared, .Cancelled, .Expired] {
+        let before = [
+            shell.Record { id: "a", mark: .Opened, tool: "pay", args: about("\"Ab42\"", "501"), key: "k", at: 1000 },
+            shell.Record { id: "a", mark, at: 1000 },
+        ]
+        let never_ran = mark == shell.Mark.Cancelled || mark == shell.Mark.Expired
+        for order in ["\"ab42\"", "\" AB42\""] { assert runs(LIMITS, about(order, "5"), before)? == never_ran }
+        assert runs(LIMITS, about("\"43\"", "5"), before)?
+        // A number and the same digits as text are one order.
+        let digits = [shell.Record { args: about("7", "5"), ..before[0].clone() }, before[1].clone()]
+        assert runs(LIMITS, about("\"7\"", "5"), digits)? == never_ran
+    }
+}
+
+test "turning it off stops what has not started, and nothing else" {
+    let on = limited(LIMITS)?.rule("pay")
+    let off = limited(r#"{"enabled":false,"arg":"amount","up_to":500,"daily_total":1000}"#)?.rule("pay")
+    let gone = limited("null")?.rule("pay")
+    for auto in [true, false] {
+        let approved = entries(earlier("a", "5", auto, 1000)[0..2])
+        assert !withdrawn(on, approved[0])
+        assert withdrawn(off, approved[0]) == auto && withdrawn(gone, approved[0]) == auto
+        // It may have run by now, so it has to be settled.
+        let noted = entries([earlier("a", "5", auto, 1000)[0].clone(), earlier("a", "5", auto, 1000)[1].clone(), shell.Record { id: "a", mark: .Noted, at: 1000 }])
+        assert !withdrawn(off, noted[0])
+    }
+}
+
+test "nothing runs without asking unless it is turned on" {
+    let none: Vec<shell.Record> = []
+    assert !runs("null", inr("1"), none)?
+    assert !runs(r#"{"enabled":false,"arg":"amount","up_to":500,"daily_total":1000}"#, inr("1"), none)?
+    assert runs(r#"{"arg":"amount","up_to":500,"daily_total":1000}"#, inr("1"), none)?
+}
+
+test "limits that cannot work are refused at the start" {
+    for bad in [
+        r#"{"arg":"amount","up_to":500}"#, r#"{"arg":"amount","daily_total":500}"#, r#"{"arg":"","up_to":5,"daily_total":5}"#,
+        r#"{"arg":"key","up_to":5,"daily_total":5}"#, r#"{"arg":"amount","up_to":0,"daily_total":5}"#, r#"{"arg":"amount","up_to":5,"daily_total":-1}"#,
+        r#"{"arg":"amount","up_to":5,"daily_total":5,"daily_count":0}"#, r#"{"arg":"amount","up_to":5,"daily_total":5,"only_if":"INR"}"#,
+        r#"{"arg":"amount","up_to":5,"daily_total":5,"dayly_count":3}"#,
+    ] {
+        let refused = try { let _ = limited(bad)?; false } catch { std.json.Bad { .. } => true }
+        assert refused
+    }
+    for tool in [
+        r#"{"key_arg":"key","lookup":{"tool":"look","args":{"id":"key","n":"amount"},"done_if":"y","not_done_if":"n"},"auto_approve":{"arg":"amount","up_to":5,"daily_total":5}}"#,
+        r#"{"key_arg":"key","auto_approve":{"arg":"amount","up_to":5,"daily_total":5}}"#,
+        r#"{"safe":true,"auto_approve":{"arg":"amount","up_to":5,"daily_total":5}}"#,
+    ] {
+        let refused = try { let _ = read_settings("{\"tools\":{\"look\":{\"safe\":true},\"pay\":$tool}}")?; false } catch { std.json.Bad { .. } => true }
+        assert refused
+    }
+}

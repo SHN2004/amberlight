@@ -144,7 +144,7 @@ function button(card, id, text, choice, main) {
   return b;
 }
 const DECIDED = { Approved: "Approved", Done: "Approved", Denied: "Denied", Cleared: "Closed" };
-const decided = e => e.decisions.map(d => DECIDED[d.mark] + " by " + d.by + ", " + new Date(d.at).toLocaleString());
+const decided = e => e.decisions.map(d => DECIDED[d.mark] + (d.auto ? " automatically" : " by " + d.by) + ", " + new Date(d.at).toLocaleString());
 function draw(card, c) {
   const e = c.entry, unsure = e.mark === "NeedsPerson", waiting = e.mark === "Opened";
   card.className = unsure ? "call unsure" : "call";

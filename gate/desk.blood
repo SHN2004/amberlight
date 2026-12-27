@@ -1,8 +1,8 @@
 namespace gate
 
-/// What a named person decided, and when.
+/// What a named person, or the settings if `auto`, decided, and when.
 @derive(Eq, std.Json)
-pub struct Decision { pub mark: shell.Mark, pub by: str, pub at: i64 }
+pub struct Decision { pub mark: shell.Mark, pub by: str, pub auto: bool, pub at: i64 }
 
 /// One request, summed up from its log records.
 @derive(Eq, std.Json)
@@ -38,7 +38,7 @@ pub fn entries(records: [shell.Record]) -> Vec<Entry> {
             out[i].at = r.at
             out[i].result = r.result.clone()
             out[i].looked_up = r.looked_up
-            if !r.by.is_empty() { out[i].decisions.push(Decision { mark: r.mark, by: r.by.clone(), at: r.at }) }
+            if !r.by.is_empty() || r.auto { out[i].decisions.push(Decision { mark: r.mark, by: r.by.clone(), auto: r.auto, at: r.at }) }
         }
     }
     out
@@ -284,7 +284,11 @@ fn receive(mut d: Desk, call: Call)
         shell.Mismatch {} => return,
         std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
     }
-    d.waiters.push(Waiter { rpc: call.rpc.clone(), id, since: now })
+    d.waiters.push(Waiter { rpc: call.rpc.clone(), id: id.clone(), since: now })
+    if entry(d, id) is .Some(e) {
+        // Decided once, on arrival. Whatever still waits after that is a person's to decide.
+        if d.ready && within_limits(d.settings.rule(e.tool), e, entries(d.log.records), now) { approve(mut d, e, "", true)?; return }
+    }
     look(req)
 }
 
@@ -317,15 +321,19 @@ fn choose(mut d: Desk, e: Entry, choice: Choice, by: str)
         .Deny => { let _ = shell.close(mut d.log, e.id, .Denied, by, config)? },
         .Clear => shell.clear(mut d.log, e.id, by)?,
         .LookAgain => look(request_of(e)),
-        .Approve => {
-            // Without a clear answer the request keeps waiting, and the dashboard says why.
-            shell.approve(mut d.log, request_of(e), by, config) catch {
-                shell.NoReply {} => return,
-                std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
-            }
-            if entry(d, e.id) is .Some(now) { carry_on(mut d, now)? }
-        },
+        .Approve => approve(mut d, e, by, false)?,
     }
+}
+
+fn approve(mut d: Desk, e: Entry, by: str, auto: bool)
+    needs { std.sys.Fs, std.sys.Clock, shell.Target } fails { std.sys.IoError }
+{
+    // Without a clear answer the request keeps waiting, and the dashboard says why.
+    shell.approve(mut d.log, request_of(e), by, auto, d.settings.rule(e.tool).config()) catch {
+        shell.NoReply {} => return,
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+    }
+    if entry(d, e.id) is .Some(now) { carry_on(mut d, now)? }
 }
 
 /// Runs an approved request to its end, or as far as the server allows.
@@ -333,6 +341,10 @@ fn choose(mut d: Desk, e: Entry, choice: Choice, by: str)
 // each try; give each request its own task if that matters.
 fn carry_on(mut d: Desk, e: Entry) needs { std.sys.Fs, std.sys.Clock, shell.Target } fails { std.sys.IoError } {
     if !d.ready || (e.mark != shell.Mark.Approved && e.mark != shell.Mark.Noted) { return }
+    if withdrawn(d.settings.rule(e.tool), e) {
+        let _ = shell.close(mut d.log, e.id, .Expired, "", d.settings.rule(e.tool).config())?
+        return
+    }
     let _ = shell.settle(mut d.log, request_of(e), d.settings.rule(e.tool).config()) catch {
         std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
         shell.NoReply {} => return,

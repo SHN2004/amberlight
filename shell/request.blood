@@ -74,15 +74,15 @@ pub fn clear(mut log: Log, id: str, by: str) needs { std.sys.Fs, std.sys.Clock }
     if state_of(log.records, id).phase == core.Phase.NeedsPerson { log.append(Record { by: by.clone(), ..mark(id, .Cleared) })? }
 }
 
-/// Applies the approval of the person `by` after asking the tool again.
-pub fn approve(mut log: Log, req: Request, by: str, config: core.Config) needs { std.sys.Fs, std.sys.Clock, Target } fails { std.sys.IoError, NoReply } {
+/// Applies an approval after asking the tool again. It came from the person `by`, or from the settings if `auto`.
+pub fn approve(mut log: Log, req: Request, by: str, auto: bool, config: core.Config) needs { std.sys.Fs, std.sys.Clock, Target } fails { std.sys.IoError, NoReply } {
     let s = state_of(log.records, req.id)
     if s.phase != core.Phase.Ask { return }
     let said = Target.happened(req)?
     if said is .Some(_) { s.hand_payments = 1 }
     if core.step(s, .Approve, config) is .Some(next) {
         let r = if next.state.phase == core.Phase.Done { found(req.id, said ?? "") } else { mark(req.id, .Approved) }
-        log.append(Record { by: by.clone(), ..r })?
+        log.append(Record { by: by.clone(), auto, ..r })?
     }
 }
 

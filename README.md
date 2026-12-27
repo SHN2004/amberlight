@@ -77,7 +77,7 @@ The settings file says which tools are safe. Without one, every tool is risky an
 }
 ```
 
-- `safe` calls go straight through. Any other tool waits for a person.
+- `safe` calls go straight through, with no protection and no record. Any other tool waits for a person, unless you set limits as described below.
 - `key_arg` names the argument for an idempotency key. If the agent leaves it out, Amberlight adds its own.
 - `lookup` says how to ask the server whether the call already happened. `args` maps each lookup argument to an argument of the risky call. The lookup runs when the call arrives, when you approve it, and just before it is sent. Set `final` only if "it did not happen" can never change later.
 - A tool may also have its own `approval_minutes`. An approval that is not used in that time expires too.
@@ -85,6 +85,39 @@ The settings file says which tools are safe. Without one, every tool is risky an
 If the agent sends its own key, the key decides what counts as a repeat, and reusing it with other arguments is refused. Otherwise the same tool with the same arguments is a repeat while the first call is unfinished and for `repeat_minutes` after it ends. A repeat gets the saved result and never reaches the tool. This also means that two identical calls you really want, inside that time, need different keys.
 
 A call is held open for `hold_seconds`, and then the agent is told to ask again with the same arguments. If the client cancels a waiting call, the request is cancelled. If the client closes instead, the request keeps waiting, and you can still approve it after a restart until it expires.
+
+### Approve small amounts automatically
+
+A tool can run without asking while it stays inside limits you choose:
+
+```json
+"refund_order": {
+  "key_arg": "idempotency_key",
+  "lookup": { "...": "as above" },
+  "auto_approve": {
+    "enabled": true,
+    "arg": "amount",
+    "up_to": 500,
+    "daily_total": 10000,
+    "daily_count": 50,
+    "only_if": { "currency": "INR" }
+  }
+}
+```
+
+- Without `auto_approve`, nothing runs without a person. To pause it and keep the limits, set `enabled` to `false`. Like every setting, this counts after a restart. It also stops calls that were approved automatically but not yet sent.
+- `arg` names the argument with the amount. It must be a whole number above zero, so use the smallest unit, such as cents, if the tool does.
+- `up_to` is the most for one call, and `daily_total` the most that may be approved in any 24 hours. Both are required.
+- `daily_count` limits how many calls run this way in any 24 hours. It is optional.
+- `only_if` lists arguments that must have exactly these values. It is optional, but use it for every argument that changes what the amount means, such as a currency.
+
+A call outside the limits, or one that is unclear, waits for a person as usual. That decision is made once, when the call arrives, so a waiting call does not run later just because there is room again.
+
+Only the first call about an order can run automatically. After that, any call about the same order waits for a person, even with another amount or key, unless the earlier one was cancelled or expired before it ran. So an agent cannot get around a person who denied it. "The same order" means the same values for the arguments that `lookup` uses, which is why a tool needs a `lookup` for this. Capital letters and spaces around a value make no difference, but any other spelling counts as another order.
+
+The lookup, the idempotency key and the crash protection work as they do for a call that a person approved. The dashboard shows these calls as approved automatically.
+
+The limits do not check whether a call is deserved: an agent can still refund the wrong order. They count per tool and per records folder, so two copies of Amberlight each have their own total.
 
 ### Let other people approve
 
@@ -100,7 +133,7 @@ It prints a line for the settings file and a link to send to Priya:
 { "approvers": { "Priya": "the hash it printed" } }
 ```
 
-The settings hold only a hash, so reading them does not let anyone approve. Once anyone is listed, Amberlight stops printing a link of its own, and only the listed people can decide. The records and the dashboard then show who approved, denied or closed each call. To remove someone, delete their line. Changes count after a restart.
+The settings hold only a hash, so reading them does not let anyone approve. Once anyone is listed, Amberlight stops printing a link of its own, and only the listed people can decide. Limits for automatic approval still apply. The records and the dashboard then show who approved, denied or closed each call. To remove someone, delete their line. Changes count after a restart.
 
 Amberlight itself only listens on this computer. To let people in from other computers, start it with a fixed port, such as `--port 8900`, and put something in front that adds HTTPS. With [Tailscale](https://tailscale.com/kb/1242/tailscale-serve), for example, `tailscale serve --bg 8900` makes it reachable inside your private network only. Use the address it shows in place of `YOUR-ADDRESS` in each link. The dashboard is only there while the agent has Amberlight running.
 

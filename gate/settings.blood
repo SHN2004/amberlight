@@ -25,6 +25,7 @@ pub struct Rule {
     pub lookup: Option<Lookup> = .None,
     /// Overrides the global value.
     pub approval_minutes: Option<i64> = .None,
+    pub auto_approve: Option<Auto> = .None,
 }
 
 @derive(std.Json)
@@ -75,9 +76,10 @@ pub fn Settings.people(s: Settings) -> Vec<Approver> { approvers(s.approvers) ??
 pub fn read_settings(text: str) -> Settings fails { std.json.Bad } {
     let s: Settings = std.json.decode<Settings>(text)?
     let _ = approvers(s.approvers)?
-    if s.tools is .Object { values, .. } {
+    if s.tools is .Object { keys, values } {
         for i in 0..values.len() {
             let rule: Rule = std.json.decode<Rule>(std.json.encode(values.get(i)))?
+            check_auto(keys.get(i), rule)?
             // Lookups run without asking anyone.
             if rule.lookup is .Some(l) {
                 if !s.rule(l.tool).safe { fail std.json.Bad { at: 0, field: .None, expected: "\"safe\": true on the lookup tool ${l.tool}", found: .Null } }

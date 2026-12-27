@@ -99,6 +99,6 @@ test "the names of the people who decided stay with a request" {
         opened(), shell.Record { id: "r", mark: .Approved, by: "Priya", at: 2000 }, shell.Record { id: "r", mark: .Noted, at: 2001 },
         shell.Record { id: "r", mark: .NeedsPerson, at: 2002 }, shell.Record { id: "r", mark: .Cleared, by: "Sam", at: 3000 },
     ])
-    assert e[0].decisions == [Decision { mark: .Approved, by: "Priya", at: 2000 }, Decision { mark: .Cleared, by: "Sam", at: 3000 }]
+    assert e[0].decisions == [Decision { mark: .Approved, by: "Priya", auto: false, at: 2000 }, Decision { mark: .Cleared, by: "Sam", auto: false, at: 3000 }]
     assert ended(.Denied)[0].decisions.is_empty()
 }

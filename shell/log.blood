@@ -21,6 +21,8 @@ pub struct Record {
     pub looked_up: bool = false,
     /// Who decided, for a person's decision made with a personal link.
     pub by: str = "",
+    /// Whether the settings approved it and nobody was asked.
+    pub auto: bool = false,
     /// When it was written, in milliseconds since 1970.
     pub at: i64 = 0,
 }

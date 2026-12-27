@@ -228,6 +228,65 @@ fn names(base: Setup) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.C
     expect(has(all, "\"mark\":\"Denied\",\"by\":\"Sam\""), "who denied was lost: $all")?
 }
 
+/// Small refunds run without asking, up to the daily total, which a kill does not reset.
+fn small(base: Setup) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } fails { Failed, std.sys.IoError } {
+    let s = fresh(base, "small")?
+    s.config = std.path.join(s.dir, "gate.json")
+    std.sys.Fs.write_atomic(s.config, std.bytes.of_str(r#"{"hold_seconds":0,"reply_seconds":1,"tools":{"get_order":{"safe":true},"refund_order":{"key_arg":"idempotency_key",
+        "lookup":{"tool":"get_order","args":{"order_id":"order_id"},"done_if":"refunded=yes","not_done_if":"refunded=no"},
+        "auto_approve":{"arg":"amount","up_to":500,"daily_total":1000}}}}"#))?
+    {
+        let g = start(s)?
+        defer g.kill()
+        g.call("a", "refund_order", r#"{"order_id":"1","amount":500}"#)?
+        expect(has(g.answer("a", 5000)?, "refunded 500 for order 1"), "a small refund did not run")?
+        g.call("b", "refund_order", r#"{"order_id":"2","amount":501}"#)?
+        expect(has(g.answer("b", 5000)?, "waiting for a person"), "a refund above the limit did not wait")?
+        // A person says no, and the agent tries a smaller amount with a key of its own.
+        g.choose(g.newest("Opened")?, "Deny")?
+        let _ = g.newest("Denied")?
+        g.call("b2", "refund_order", r#"{"order_id":"2","amount":5,"idempotency_key":"x"}"#)?
+        expect(has(g.answer("b2", 5000)?, "waiting for a person"), "an agent got around a person who denied it")?
+        // The same after a refund that went through.
+        g.call("c", "refund_order", r#"{"order_id":"1","amount":499,"idempotency_key":"new"}"#)?
+        expect(has(g.answer("c", 5000)?, "waiting for a person"), "a second refund for one order was not stopped")?
+        // The shop drops the next risky call.
+        std.sys.Fs.write_atomic(std.path.join(s.dir, "ignore"), std.bytes.of_str(""))?
+    }
+    let g = start(s)?
+    defer g.kill()
+    g.call("d", "refund_order", r#"{"order_id":"4","amount":400}"#)?
+    expect(has(g.answer("d", 15000)?, "refunded 400 for order 4"), "a small refund was not tried again")?
+    g.call("e", "refund_order", r#"{"order_id":"5","amount":101}"#)?
+    expect(has(g.answer("e", 5000)?, "waiting for a person"), "a restart reset the daily total")?
+    g.call("f", "refund_order", r#"{"order_id":"6","amount":100}"#)?
+    expect(has(g.answer("f", 5000)?, "refunded 100 for order 6"), "the rest of the daily total could not be used")?
+    // A waiting refund still needs a person when the agent asks again.
+    g.call("g", "refund_order", r#"{"order_id":"5","amount":101}"#)?
+    expect(has(g.answer("g", 5000)?, "waiting for a person"), "a waiting refund ran on its own")?
+    expect(count(s.dir, "books", "refund") == 3, "the shop paid the wrong number of refunds")?
+    expect(has(std.json.encode(g.requests()?), "\"mark\":\"Approved\",\"by\":\"\",\"auto\":true"), "the records do not say it was automatic")?
+}
+
+fn logged(r: str) -> str { "${std.hash.crc32(std.bytes.of_str(r))} $r\n" }
+
+/// Killed after an automatic approval was saved and before anything was sent.
+fn switched(base: Setup) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } fails { Failed, std.sys.IoError } {
+    for enabled in [true, false] {
+        let s = fresh(base, "switched-$enabled")?
+        s.config = std.path.join(s.dir, "gate.json")
+        std.sys.Fs.write_atomic(s.config, std.bytes.of_str("{\"tools\":{\"get_order\":{\"safe\":true},\"refund_order\":{\"lookup\":{\"tool\":\"get_order\",\"args\":{\"order_id\":\"order_id\"},\"done_if\":\"refunded=yes\",\"not_done_if\":\"refunded=no\"},\"auto_approve\":{\"enabled\":$enabled,\"arg\":\"amount\",\"up_to\":500,\"daily_total\":500}}}}"))?
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let first = logged("{\"id\":\"r\",\"mark\":\"Opened\",\"tool\":\"refund_order\",\"args\":\"{\\\"amount\\\":5,\\\"order_id\\\":\\\"1\\\"}\",\"at\":$now}")
+        let second = logged("{\"id\":\"r\",\"mark\":\"Approved\",\"auto\":true,\"at\":$now}")
+        std.sys.Fs.write_atomic(std.path.join(s.dir, "log"), std.bytes.of_str("$first$second"))?
+        let g = start(s)?
+        defer g.kill()
+        let _ = g.newest(if enabled { "Done" } else { "Expired" })?
+        expect(count(s.dir, "books", "refund 1") == (if enabled { 1 } else { 0 }), "enabled $enabled did not decide what ran after a restart")?
+    }
+}
+
 fn expiry(base: Setup) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } fails { Failed, std.sys.IoError } {
     let s = fresh(base, "expiry")?
     s.config = std.path.join(s.dir, "gate.json")
@@ -304,6 +363,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             std.sys.Stdio.write_out("waiting, repeats, changed arguments, deny, cancel and unclear messages: ok\n")?
             names(base)?
             std.sys.Stdio.write_out("personal links and names, also after a kill: ok\n")?
+            small(base)?
+            switched(base)?
+            std.sys.Stdio.write_out("automatic approval and its limits, also after a kill: ok\n")?
             expiry(base)?
             std.sys.Stdio.write_out("expiry: ok\n")?
             hopeless(base)?

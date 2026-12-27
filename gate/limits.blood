@@ -1,0 +1,106 @@
+namespace gate
+
+/// When a call may run without asking a person. Everything else about it stays the same.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Auto {
+    /// Turns it off without losing the limits.
+    pub enabled: bool = true,
+    /// The argument that holds the amount, a whole number.
+    pub arg: str,
+    /// The largest amount for one call.
+    pub up_to: i64,
+    /// The most that may run this way in any 24 hours, for this tool.
+    pub daily_total: i64,
+    /// The most calls that may run this way in any 24 hours.
+    pub daily_count: Option<i64> = .None,
+    /// Arguments that must be there with exactly these values, such as a currency.
+    pub only_if: std.json.Value = .Null,
+}
+
+const DAY: i64 = 86_400_000
+
+/// Refuses limits that cannot do what they seem to.
+fn check_auto(tool: str, r: Rule) fails { std.json.Bad } {
+    let .Some(a) = r.auto_approve else { return }
+    if r.safe { fail wrong("either \"safe\" or \"auto_approve\" on $tool, not both") }
+    // Without one, an agent that asks again later would be paid again with nobody looking.
+    if subject(r, .None).is_empty() { fail wrong("a lookup on $tool, by something other than the amount or the key, which auto_approve needs") }
+    if a.arg.is_empty() || a.arg == r.key_arg { fail wrong("the name of the amount in auto_approve on $tool") }
+    if a.up_to < 1 || a.daily_total < 1 || (a.daily_count ?? 1) < 1 { fail wrong("limits of at least 1 in auto_approve on $tool") }
+    if !a.only_if.is_null() && !a.only_if.is_object() { fail wrong("\"only_if\" on $tool to be argument names and values") }
+}
+
+/// What a call is about: the arguments its lookup goes by, with their values in `args`, or just the
+/// names without it. The amount and the key are left out, because an agent may change those and
+/// still mean the same order.
+fn subject(r: Rule, args: Option<std.json.Value>) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(l) = r.lookup else { return out }
+    let .Some(a) = r.auto_approve else { return out }
+    if l.args is .Object { values, .. } {
+        for i in 0..values.len() {
+            let name = values.get(i).as_str() ?? ""
+            if name.is_empty() || name == a.arg || name == r.key_arg { continue }
+            let value: str = ""
+            if args is .Some(given) {
+                if given.get_view(name) is .Some(v) {
+                    // 42, "42" and " 42" may all be the same order to the server.
+                    value = (v.as_str() ?? std.json.encode(v)).trim().lower()
+                }
+            }
+            out.push("$name=$value")
+        }
+    }
+    out
+}
+
+/// Whether a call that the settings approved, but that has not started, may no longer run.
+pub fn withdrawn(rule: Rule, e: Entry) -> bool {
+    if e.mark != shell.Mark.Approved || e.decisions.is_empty() || !e.decisions[e.decisions.len() - 1].auto { return false }
+    if rule.auto_approve is .Some(a) { !a.enabled } else { true }
+}
+
+/// The amount in `args`, if it is a whole number above zero.
+fn amount(args: std.json.Value, name: str) -> Option<i64> {
+    let .Some(v) = args.get_view(name) else { return .None }
+    let n = v.as_i64() ?? { return .None }
+    if n > 0 { .Some(n) } else { .None }
+}
+
+/// Whether `e` is inside its tool's limits, counting what `all` says was approved this way before.
+/// Anything unclear is a no, so that a person decides.
+pub fn within_limits(rule: Rule, e: Entry, all: [Entry], now: i64) -> bool {
+    let .Some(auto) = rule.auto_approve else { return false }
+    if !auto.enabled { return false }
+    let args = arguments(e.args)
+    // The server might read `Amount` where this reads `amount`.
+    if ambiguous(args, []) { return false }
+    let asked = amount(args, auto.arg) ?? { return false }
+    if asked > auto.up_to || asked > auto.daily_total { return false }
+    if auto.only_if is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let .Some(have) = args.get_view(keys.get(i)) else { return false }
+            if have != values.get(i) { return false }
+        }
+    }
+    let about = subject(rule, .Some(args.clone()))
+    let left = auto.daily_total - asked
+    let count: i64 = 1
+    for past in all {
+        if past.tool != e.tool || past.id == e.id { continue }
+        // Only the first call about an order runs this way. The next one may be a way around a
+        // person who said no, or a repeat that the lookup does not show yet.
+        let never_ran = past.mark == shell.Mark.Cancelled || past.mark == shell.Mark.Expired
+        if !never_ran && subject(rule, .Some(arguments(past.args))) == about { return false }
+        for d in past.decisions {
+            if !d.auto || d.mark != shell.Mark.Approved || d.at <= now - DAY { continue }
+            // Counted whatever came of it, because it may have run.
+            let spent = amount(arguments(past.args), auto.arg) ?? { return false }
+            if spent > left { return false }
+            left -= spent
+            count += 1
+        }
+    }
+    count <= (auto.daily_count ?? count)
+}
