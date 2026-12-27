@@ -1,6 +1,6 @@
 # Amberlight
 
-A crash-safe harness for AI agent actions, written in [Blood](https://blood-lang.org). Early work: it sits between an AI agent and an MCP server, lets safe calls through, and holds risky ones until a person approves them. It has only been run against a fake shop with fake money, and is not a payment service.
+A crash-safe approval layer for AI agent actions, written in [Blood](https://blood-lang.org). It works with agents that can start a local MCP server. Early work: it sits between an AI agent and an MCP server, lets safe calls through, and holds risky ones until a person approves them. It has only been run against a fake shop with fake money, and is not a payment service.
 
 > At most one payment, provided the tool accepts an idempotency key or can reliably report whether the action happened. Otherwise Amberlight stops and asks a person.
 
