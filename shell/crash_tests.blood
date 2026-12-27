@@ -48,8 +48,8 @@ fn roll(mut b: Books, n: u64) -> u64 {
     (b.noise >> 8) % n
 }
 
-layer SimBank: Bank needs { World } {
-    fn pay(_key: str, _order: str, _amount: u64) fails { NoReply } {
+layer SimBank: Target needs { World } {
+    fn call(_req: Request) -> str fails { NoReply } {
         let b = World.get()
         let trouble = b.trouble
         if b.noise != 0 {
@@ -64,34 +64,35 @@ layer SimBank: Bank needs { World } {
         }
         World.set(b)
         if trouble != Trouble.None { fail NoReply {} }
+        "refunded"
     }
-    fn refunded(_order: str) -> bool fails { NoReply } {
+    fn happened(_req: Request) -> Option<str> fails { NoReply } {
         let b = World.get()
-        if b.blind { fail NoReply {} }
+        if b.blind { return .None }
         let silent = b.noise != 0 && roll(mut b, 5) == 0
         World.set(b)
         if silent { fail NoReply {} }
-        b.paid > 0
+        if b.paid > 0 { .Some("already refunded") } else { .None }
     }
 }
 
-fn request() -> Request { Request { id: "refund-42", order: "42", amount: 2000 } }
+fn request() -> Request { Request { id: "refund-42", tool: "refund", args: "42 2000" } }
 
 fn config_for(tool: core.Tool) -> core.Config {
-    core.Config { tool, delays: tool != core.Tool.Final, ..core.protected() }
+    core.Config { tool, delays: tool != core.Tool.Final, closes: true, late: true, gives_up: true, ..core.protected() }
 }
 
 /// One life of the agent's process.
-fn live(config: core.Config) -> core.Phase needs { std.sys.Fs, Bank } fails { std.sys.IoError, Damaged, NoReply, Mismatch } {
+fn live(config: core.Config) -> core.Phase needs { std.sys.Fs, std.sys.Clock, Target } fails { std.sys.IoError, Damaged, NoReply, Mismatch } {
     let log = Log.open("/gate/log")?
     defer log.close()
-    open(mut log, request())?
+    open(mut log, request(), "")?
     approve(mut log, request(), config)?
     settle(mut log, request(), config)?
 }
 
 /// Starts the agent again until it finishes, lets late payments arrive, and checks the books.
-fn ends_well(config: core.Config) -> bool needs { std.sys.Fs, Bank, World } {
+fn ends_well(config: core.Config) -> bool needs { std.sys.Fs, std.sys.Clock, Target, World } {
     for _ in 0..50 {
         let phase = try { live(config)? } catch { NoReply {} => continue, std.sys.IoError { .. } | Damaged { .. } | Mismatch {} => return false }
         let b = World.get()
@@ -109,7 +110,7 @@ fn ends_well(config: core.Config) -> bool needs { std.sys.Fs, Bank, World } {
 }
 
 /// Cuts the refund before and after every disk write and sync, then loses power.
-layer Refund(config: core.Config, trouble: Trouble): std.sim.CutSweepTarget needs { std.sys.Fs, Bank, World } {
+layer Refund(config: core.Config, trouble: Trouble): std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock, Target, World } {
     fn setup() fails { std.sys.IoError } {
         std.sys.Fs.make_dir_all("/gate")?
         World.set(fresh(config.tool, trouble, 0))
@@ -126,10 +127,10 @@ layer Refund(config: core.Config, trouble: Trouble): std.sim.CutSweepTarget need
 test "power loss at every write and sync ends in at most one payment" {
     for tool in [core.Tool.Final, core.Tool.Keyed, core.Tool.Unsure, core.Tool.Blind] {
         for trouble in [Trouble.None, Trouble.ReplyLost, Trouble.NeverArrived, Trouble.Delayed] {
-            provide { World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank, Refund(config_for(tool), trouble) } {
+            provide { std.sys.Clock.Live, World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank, Refund(config_for(tool), trouble) } {
                 let s = std.sim.sim_fs_cut_sweep()?
-                // Create, then write and sync for each of the four records, at least.
-                assert s.baseline() && s.edges() >= 9
+                // Create, then two writes and syncs for each of the four records, at least.
+                assert s.baseline() && s.edges() >= 17
                 assert s.passed()
             }
         }
@@ -138,7 +139,7 @@ test "power loss at every write and sync ends in at most one payment" {
 
 test "the sweep catches an agent that pays before writing it down" {
     let careless = core.Config { note: false, ..core.protected() }
-    provide { World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank, Refund(careless, .None) } {
+    provide { std.sys.Clock.Live, World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank, Refund(careless, .None) } {
         let s = std.sim.sim_fs_cut_sweep()?
         assert s.baseline() && !s.passed()
     }
@@ -151,7 +152,7 @@ test "random crashes during recovery end in at most one payment" (seed: u64) {
     for _ in 0..40 {
         let tool = match roll(mut dice, 4) { 0 => core.Tool.Final, 1 => core.Tool.Keyed, 2 => core.Tool.Unsure, _ => core.Tool.Blind }
         let config = config_for(tool)
-        provide { World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank } {
+        provide { std.sys.Clock.Live, World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank } {
             std.sys.Fs.make_dir_all("/gate")?
             World.set(fresh(tool, .None, roll(mut dice, 1000000) * 2 + 1))
             for _ in 0..roll(mut dice, 6) {
@@ -175,7 +176,7 @@ test "random crashes during recovery end in at most one payment" (seed: u64) {
 }
 
 test "repeats, changed details and a second process" {
-    provide { World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank } {
+    provide { std.sys.Clock.Live, World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank } {
         std.sys.Fs.make_dir_all("/gate")?
         let config = core.protected()
         assert live(config)? == core.Phase.Done
@@ -183,7 +184,7 @@ test "repeats, changed details and a second process" {
         assert World.get().paid == 1
         let log = Log.open("/gate/log")?
         defer log.close()
-        let refused = try { open(mut log, Request { amount: 9000, ..request() })?; false } catch { Mismatch {} => true, std.sys.IoError { .. } => false }
+        let refused = try { open(mut log, Request { args: "42 9000", ..request() }, "")?; false } catch { Mismatch {} => true, std.sys.IoError { .. } => false }
         assert refused
         let busy = try { let other = Log.open("/gate/log")?; other.close(); false } catch {
             std.sys.IoError { kind, .. } => kind is std.sys.IoKind.WouldBlock,
@@ -194,7 +195,7 @@ test "repeats, changed details and a second process" {
 }
 
 test "a refund already paid by hand is not paid again" {
-    provide { World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank } {
+    provide { std.sys.Clock.Live, World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank } {
         std.sys.Fs.make_dir_all("/gate")?
         World.set(Books { paid: 1, ..fresh(.Final, .None, 0) })
         assert live(core.protected())? == core.Phase.Done
@@ -203,14 +204,14 @@ test "a refund already paid by hand is not paid again" {
 }
 
 test "two requests for one order pay once" {
-    provide { World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank } {
+    provide { std.sys.Clock.Live, World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank } {
         std.sys.Fs.make_dir_all("/gate")?
         let config = core.protected()
         let log = Log.open("/gate/log")?
         defer log.close()
         let other = Request { id: "refund-43", ..request() }
-        open(mut log, request())?
-        open(mut log, other)?
+        open(mut log, request(), "")?
+        open(mut log, other, "")?
         approve(mut log, request(), config)?
         approve(mut log, other, config)?
         assert settle(mut log, request(), config)? == core.Phase.Done
@@ -219,18 +220,53 @@ test "two requests for one order pay once" {
     }
 }
 
-layer ClosedBank: Bank {
-    fn pay(_key: str, _order: str, _amount: u64) fails { NoReply } { fail NoReply {} }
-    fn refunded(_order: str) -> bool fails { NoReply } { false }
+layer ClosedBank: Target {
+    fn call(_req: Request) -> str fails { NoReply } { fail NoReply {} }
+    fn happened(_req: Request) -> Option<str> fails { NoReply } { .None }
 }
 
 test "a bank that never takes the payment does not keep the agent busy forever" {
-    provide { std.sim.SimDisk, std.sys.SimFs, ClosedBank } {
+    provide { std.sys.Clock.Live, std.sim.SimDisk, std.sys.SimFs, ClosedBank } {
         std.sys.Fs.make_dir_all("/gate")?
         let gave_up = try { let _ = live(core.protected())?; false } catch {
             NoReply {} => true,
             std.sys.IoError { .. } | Damaged { .. } | Mismatch {} => false,
         }
         assert gave_up
+    }
+    // With permission to give up, it hands the request to a person and never tries again.
+    provide { std.sys.Clock.Live, std.sim.SimDisk, std.sys.SimFs, ClosedBank } {
+        std.sys.Fs.make_dir_all("/gate")?
+        assert live(config_for(.Keyed))? == core.Phase.NeedsPerson
+    }
+}
+
+test "a denied, cancelled or expired request never runs, and a paid one cannot be closed" {
+    for why in [Mark.Denied, Mark.Cancelled, Mark.Expired] {
+        // Closed while waiting, and closed after the approval but before the note.
+        for approved in [false, true] {
+            provide { std.sys.Clock.Live, World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank } {
+                std.sys.Fs.make_dir_all("/gate")?
+                let config = config_for(.Final)
+                {
+                    let log = Log.open("/gate/log")?
+                    defer log.close()
+                    open(mut log, request(), "")?
+                    if approved { approve(mut log, request(), config)? }
+                    assert close(mut log, "refund-42", why, config)?
+                }
+                assert live(config)? == core.Phase.Closed
+                assert World.get().paid == 0
+            }
+        }
+    }
+    provide { std.sys.Clock.Live, World.Memory, std.sim.SimDisk, std.sys.SimFs, SimBank } {
+        std.sys.Fs.make_dir_all("/gate")?
+        let _ = live(config_for(.Final))?
+        let log = Log.open("/gate/log")?
+        defer log.close()
+        assert !close(mut log, "refund-42", .Cancelled, config_for(.Final))?
+        let last = log.records.get(log.records.len() - 1)?
+        assert last.result == "refunded" && !last.looked_up
     }
 }

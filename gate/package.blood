@@ -1,0 +1,12 @@
+// blood-gate: sits between an MCP client and an MCP server, and holds risky calls for approval.
+Package {
+    name: "gate"
+    entry: "gate.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "core" },
+        Dep { name: "shell", caps: [.Fs, .Clock] },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "mcp", source: .Blood },
+    ]
+}

@@ -1,0 +1,35 @@
+namespace gate
+
+@derive(std.Json)
+struct Choose { id: str, choice: Choice }
+
+/// The dashboard. Every address needs this run's token.
+pub layer Dashboard(token: str, picture: std.sync.Shared<std.sync.Mutex<str>>, inbox: std.sync.Sink<Inbox>): http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/requests", 1)?
+        b.add(.Post, "/choose", 2)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        let given = if req.header("x-gate-token") is .Some(t) { t } else {
+            let query = std.text.from_utf8_lossy(req.query())
+            // Only the page itself takes the token from its address, so no other site can post a choice.
+            if req.route_id() == 0 && query.starts_with("token=") { query[6..query.len()].clone() } else { "" }
+        }
+        if !std.crypto.ct_eq(std.bytes.of_str(given), std.bytes.of_str(token)) {
+            return http.Response.text(403, "Open the address that blood-gate printed when it started.\n")
+        }
+        if http.unmatched_response(req) is .Some(other) { return other }
+        let made = match req.route_id() {
+            0 => http.Response.text(200, PAGE.clone()).with_content_type("text/html; charset=utf-8")
+                .with_header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"),
+            1 => http.Response.text(200, std.sync.Shared.with_mutex<str, str>(picture) { mut p => p.clone() }).with_content_type("application/json"),
+            _ => {
+                let c: Choose = try { req.json<Choose>()? } catch { http.Answered { .. } => return http.Response.text(400, "not a choice\n") }
+                let _ = inbox.send(.Choose { id: c.id, choice: c.choice })
+                http.Response.text(202, "ok\n")
+            },
+        }
+        made.with_header("referrer-policy", "no-referrer").with_header("cache-control", "no-store").with_header("x-content-type-options", "nosniff")
+    }
+}

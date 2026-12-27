@@ -1,7 +1,7 @@
 namespace shell
 
 test "a log cut at any byte keeps every whole record and nothing else" {
-    let first = encode(Record { id: "a", mark: .Opened, order: "o\n1", amount: 2000 })
+    let first = encode(Record { id: "a", mark: .Opened, args: "o\n1" })
     let second = encode(mark("a", .Noted))
     let all = std.bytes.of_str("$first$second")
     for cut in 0..all.len() + 1 {

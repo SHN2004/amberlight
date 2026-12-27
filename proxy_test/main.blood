@@ -1,0 +1,272 @@
+namespace proxy_test
+
+/// What went wrong.
+struct Failed { why: str }
+
+/// One running blood-gate, with this program as its MCP client.
+linear struct Gate { child: std.sys.IoChild, url: str, token: str, unread: str }
+
+struct Setup { gate: str, shop: str, dir: str, config: str, pause: u64 }
+
+fn start(s: Setup) -> Gate needs { std.sys.Process, std.sys.Clock } fails { Failed, std.sys.IoError } {
+    let c = std.sys.command(s.gate)
+    for a in ["--config", "${s.config}", "--state", "${s.dir}", "--", "${s.shop}", "${s.dir}", "${s.pause}"] { std.sys.arg(mut c, a) }
+    let g = Gate { child: std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?, url: "", token: "", unread: "" }
+    errdefer g.kill()
+    let said = std.bytes.Bytes.new()
+    let text: str = ""
+    // The address is the first thing blood-gate prints.
+    while (try text.find("records in")) is .Err(_) {
+        if g.child.read_stderr_within(mut said, 5_000_000_000)? == 0 { fail Failed { why: "blood-gate did not start: $text" } }
+        text = std.text.from_utf8_lossy(said.view_of())
+    }
+    let from = text.find("http://") ?? 0
+    let mark = text.find("/?token=") ?? 0
+    g.url = text[from..mark].clone()
+    g.token = text[mark + 8..mark + 56].clone()
+    g.send(r#"{"jsonrpc":"2.0","id":"hello","method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#)?
+    let _ = g.answer("hello", 5000)?
+    g.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)?
+    move g
+}
+
+fn Gate.kill(move g: Gate) needs { std.sys.Process } {
+    let Gate { child, .. } = move g
+    child.abort()
+}
+
+fn Gate.send(mut g: Gate, line: str) fails { std.sys.IoError } { g.child.write_all(std.bytes.of_str("$line\n"))? }
+
+fn Gate.call(mut g: Gate, id: str, tool: str, args: str) fails { std.sys.IoError } {
+    g.send("{\"jsonrpc\":\"2.0\",\"id\":\"$id\",\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}")?
+}
+
+/// The next answer to request `id`, or `Failed` after `ms`.
+fn Gate.answer(mut g: Gate, id: str, ms: u64) -> str needs { std.sys.Clock } fails { Failed, std.sys.IoError } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        while (try g.unread.find("\n")) is .Ok(at) {
+            let line = g.unread[0..at].clone()
+            g.unread = g.unread[at + 1..g.unread.len()].clone()
+            if has(line, "\"id\":\"$id\"") { return line }
+        }
+        let now = std.sys.Clock.now()
+        if now >= end { fail Failed { why: "no answer to $id" } }
+        let more = std.bytes.Bytes.new()
+        let n = g.child.read_stdout_within(mut more, end - now) catch {
+            e => { if e.kind is std.sys.IoKind.TimedOut { continue }; fail e },
+        }
+        if n == 0 { fail Failed { why: "blood-gate stopped" } }
+        g.unread.push(std.text.from_utf8_lossy(more.view_of()))
+    }
+}
+
+fn Gate.requests(g: Gate) -> std.json.Value needs { http.Client } fails { Failed } {
+    try {
+        let r = http.Client.get("${g.url}/requests", http.RequestOptions { headers: [("x-gate-token", g.token.clone())] })?
+        std.json.Value.parse(r.text()?)?
+    } catch {
+        std.json.Bad { .. } => fail Failed { why: "the dashboard did not send JSON" },
+        http.ClientError.Request { kind, .. } => fail Failed { why: "the dashboard did not answer: $kind" },
+        http.ClientError.Response { status, .. } => fail Failed { why: "the dashboard answered $status" },
+    }
+}
+
+/// Waits until the newest request has the mark `mark`, then returns its id.
+fn Gate.newest(g: Gate, mark: str) -> str needs { http.Client, std.sys.Clock } fails { Failed } {
+    for _ in 0..200 {
+        if g.requests()? is .List { items } {
+            if items.len() > 0 {
+                let e = items.get(0).get("entry") ?? std.json.Value.Null
+                let have = e.get("mark") ?? std.json.Value.Null
+                if (have.as_str() ?? "") == mark { return (e.get("id") ?? std.json.Value.Null).as_str() ?? "" }
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    fail Failed { why: "no request became $mark" }
+}
+
+fn Gate.choose(g: Gate, id: str, choice: str) needs { http.Client } fails { Failed } {
+    let sent: Option<u16> = try {
+        http.Client.post("${g.url}/choose", .Json { data: "{\"id\":\"$id\",\"choice\":\"$choice\"}" },
+            http.RequestOptions { headers: [("x-gate-token", g.token.clone())] })?.status
+    }
+    if sent != .Some(202) { fail Failed { why: "the dashboard refused a choice" } }
+}
+
+fn has(text: str, part: str) -> bool { (try text.find(part)) is .Ok(_) }
+
+/// How many lines of `file` start with `start`.
+fn count(dir: str, file: str, start: str) -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(std.path.join(dir, file)) ?? ""
+    let n: u64 = 0
+    for line in text.lines() { if line.starts_with(start) { n += 1 } }
+    n
+}
+
+fn expect(ok: bool, what: str) fails { Failed } { if !ok { fail Failed { why: what.clone() } } }
+
+fn fresh(s: Setup, name: str) -> Setup needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(s.dir, name)
+    std.sys.Fs.make_dir_all(dir)?
+    Setup { gate: s.gate.clone(), shop: s.shop.clone(), dir, config: s.config.clone(), pause: s.pause }
+}
+
+const REFUND: str = r#"{"order_id":"42","amount":2000}"#
+
+fn rules(base: Setup) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } fails { Failed, std.sys.IoError } {
+    let s = fresh(base, "rules")?
+    let g = start(s)?
+    defer g.kill()
+    g.send(r#"{"jsonrpc":"2.0","id":"list","method":"tools/list"}"#)?
+    expect(has(g.answer("list", 5000)?, "send_voucher"), "the tool list did not come through")?
+    g.call("safe", "get_order", r#"{"order_id":"42"}"#)?
+    expect(has(g.answer("safe", 5000)?, "refunded=no"), "a safe call did not come through")?
+
+    g.call("a", "refund_order", REFUND)?
+    let id = g.newest("Opened")?
+    std.sys.Clock.sleep(std.time.millis(200))
+    expect(count(s.dir, "calls", "refund_order") == 0, "a risky call ran before anyone approved it")?
+    // The same call again, with its arguments in another order, joins the first.
+    g.call("b", "refund_order", r#"{"amount":2000,"order_id":"42"}"#)?
+    g.choose(id, "Approve")?
+    let first = g.answer("a", 5000)?
+    expect(has(first, "refunded 2000 for order 42"), "the approved call gave: $first")?
+    expect(has(g.answer("b", 5000)?, "refunded 2000 for order 42"), "the repeat did not get the saved result")?
+    g.call("c", "refund_order", REFUND)?
+    expect(has(g.answer("c", 5000)?, "refunded 2000 for order 42"), "a later repeat did not get the saved result")?
+    expect(count(s.dir, "calls", "refund_order") == 1, "a repeat reached the tool")?
+
+    // Another amount is another request. The order is already refunded, so approving it pays nothing.
+    g.call("d", "refund_order", r#"{"order_id":"42","amount":9000}"#)?
+    g.choose(g.newest("Opened")?, "Approve")?
+    expect(has(g.answer("d", 5000)?, "already happened"), "a changed amount was not stopped by the lookup")?
+
+    g.call("e", "refund_order", r#"{"order_id":"43","amount":1}"#)?
+    g.choose(g.newest("Opened")?, "Deny")?
+    expect(has(g.answer("e", 5000)?, "denied"), "a denied call did not say so")?
+    g.call("f", "refund_order", r#"{"order_id":"44","amount":1}"#)?
+    let cancelled = g.newest("Opened")?
+    g.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"f"}}"#)?
+    let _ = g.newest("Cancelled")?
+    // Approving a cancelled request changes nothing.
+    g.choose(cancelled, "Approve")?
+    // An agent's own key with other arguments is refused.
+    g.call("g", "refund_order", r#"{"order_id":"45","amount":1,"idempotency_key":"k"}"#)?
+    g.choose(g.newest("Opened")?, "Approve")?
+    expect(has(g.answer("g", 5000)?, "refunded 1 for order 45"), "a call with its own key did not run")?
+    g.call("h", "refund_order", r#"{"order_id":"45","amount":2,"idempotency_key":"k"}"#)?
+    expect(has(g.answer("h", 5000)?, "other arguments"), "a reused key was not refused")?
+    // Two agents want the same call and one gives up: the other still gets it, and an empty key is no key.
+    g.call("j", "refund_order", r#"{"order_id":"47","amount":1,"idempotency_key":""}"#)?
+    let shared = g.newest("Opened")?
+    g.call("k", "refund_order", r#"{"order_id":"47","amount":1}"#)?
+    g.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"j"}}"#)?
+    g.choose(shared, "Approve")?
+    expect(has(g.answer("k", 5000)?, "refunded 1 for order 47"), "cancelling one of two equal calls stopped the other")?
+    expect(count(s.dir, "calls", r#"refund_order {"amount":1,"idempotency_key":"","order_id":"47"#) == 0, "an empty key reached the tool")?
+    // Two names for the tool: blood-gate might read the harmless one and the server the other.
+    g.send(r#"{"jsonrpc":"2.0","id":"i","method":"tools/call","params":{"name":"refund_order","name":"get_order","arguments":{"order_id":"46","amount":1}}}"#)?
+    expect(has(g.answer("i", 5000)?, "-32600"), "an ambiguous message was not refused")?
+    expect(count(s.dir, "calls", "refund_order") == 3, "a denied, cancelled or refused call reached the tool")?
+
+    let denied: Option<u16> = try { http.Client.get("${g.url}/requests")?.status }
+    expect(denied == .Some(403), "the dashboard answered without the token")?
+}
+
+fn expiry(base: Setup) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } fails { Failed, std.sys.IoError } {
+    let s = fresh(base, "expiry")?
+    s.config = std.path.join(s.dir, "gate.json")
+    std.sys.Fs.write_atomic(s.config, std.bytes.of_str(r#"{"approval_minutes":0}"#))?
+    let g = start(s)?
+    defer g.kill()
+    g.call("a", "send_voucher", r#"{"order_id":"42"}"#)?
+    expect(has(g.answer("a", 5000)?, "not approved in time"), "a request did not expire")?
+    g.choose(g.newest("Expired")?, "Approve")?
+    std.sys.Clock.sleep(std.time.millis(200))
+    expect(count(s.dir, "calls", "send_voucher") == 0, "an expired request ran")?
+}
+
+/// A tool that always fails is tried a few times, then left to a person, also after a restart.
+fn hopeless(base: Setup) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } fails { Failed, std.sys.IoError } {
+    let s = fresh(base, "hopeless")?
+    let args = r#"{"order_id":"42","amount":999999}"#
+    for life in 0..2u64 {
+        let g = start(s)?
+        defer g.kill()
+        g.call("a", "refund_order", args)?
+        if life == 0 { g.choose(g.newest("Opened")?, "Approve")? }
+        expect(has(g.answer("a", 5000)?, "nobody can tell"), "a failing tool was not left to a person")?
+        expect(count(s.dir, "calls", "refund_order") == 3, "a failing tool was called again")?
+    }
+}
+
+/// Approves a call, kills blood-gate `after` milliseconds later, starts it again and asks again.
+fn killed(base: Setup, tool: str, args: str, after: u64) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } fails { Failed, std.sys.IoError }
+{
+    let s = fresh(base, "$tool-$after")?
+    {
+        let g = start(s)?
+        defer g.kill()
+        g.call("a", tool, args)?
+        g.choose(g.newest("Opened")?, "Approve")?
+        std.sys.Clock.sleep(std.time.millis(after.to_i64()))
+    }
+    let g = start(s)?
+    defer g.kill()
+    g.call("b", tool, args)?
+    // The kill may have come before the approval was saved. Then the request still waits.
+    for _ in 0..100 {
+        let came: Option<str> = try g.answer("b", 20)
+        if came is .Some(line) {
+            let paid = count(s.dir, "books", if tool == "refund_order" { "refund 42" } else { "voucher 42" })
+            if has(line, "nobody can tell") {
+                expect(paid <= 1 && tool != "refund_order", "$tool killed after $after ms ran $paid times, then asked a person")?
+                return "asked a person"
+            }
+            expect(paid == 1 && !has(line, "\"isError\":true"), "$tool killed after $after ms ran $paid times: $line")?
+            return if has(line, "already happened") { "found it done" } else { "finished it" }
+        }
+        if g.requests()? is .List { items } {
+            if items.len() == 0 { continue }
+            let e = items.get(0).get("entry") ?? std.json.Value.Null
+            if ((e.get("mark") ?? std.json.Value.Null).as_str() ?? "") == "Opened" {
+                g.choose((e.get("id") ?? std.json.Value.Null).as_str() ?? "", "Approve")?
+            }
+        }
+    }
+    fail Failed { why: "$tool killed after $after ms never finished" }
+}
+
+/// `proxy_test.main GATE SHOP CONFIG DIR`, with an empty DIR.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+    let args = std.os.args()
+    if args.len() != 4 { std.sys.Stdio.eprintln("usage: proxy_test GATE SHOP CONFIG DIR"); return 2 }
+    let base = Setup { gate: args[0].clone(), shop: args[1].clone(), config: args[2].clone(), dir: args[3].clone(), pause: 20 }
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true, ..http.ClientFetchConfig.default() }) } {
+        try {
+            rules(base)?
+            std.sys.Stdio.write_out("waiting, repeats, changed arguments, deny, cancel and unclear messages: ok\n")?
+            expiry(base)?
+            std.sys.Stdio.write_out("expiry: ok\n")?
+            hopeless(base)?
+            std.sys.Stdio.write_out("a tool that always fails: ok\n")?
+            for tool in ["refund_order", "send_voucher"] {
+                let seen: Vec<(str, u64)> = [("finished it", 0), ("found it done", 0), ("asked a person", 0)]
+                for after in 0..60u64 {
+                    let how = killed(base, tool, if tool == "refund_order" { REFUND.clone() } else { r#"{"order_id":"42"}"# }, after)?
+                    for i in 0..seen.len() { if seen[i].0 == how { seen[i].1 += 1 } }
+                }
+                std.sys.Stdio.write_out("$tool, killed at 60 moments, never ran twice:")?
+                for pair in seen { std.sys.Stdio.write_out(" ${pair.1} ${pair.0};")? }
+                std.sys.Stdio.write_out("\n")?
+            }
+            0
+        } catch {
+            Failed { why } => { std.sys.Stdio.eprintln("FAILED: $why"); 1 },
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("FAILED: $path: ${kind.message()}"); 1 },
+        }
+    }
+}

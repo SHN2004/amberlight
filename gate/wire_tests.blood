@@ -1,0 +1,68 @@
+namespace gate
+
+fn sample() -> Settings {
+    read_settings(r#"{"tools":{"look":{"safe":true},"pay":{"key_arg":"key","lookup":{"tool":"look","args":{},"done_if":"yes","not_done_if":"no"}}}}"#) ?? Settings {}
+}
+
+fn kind(line: str) -> str {
+    let m = read(std.bytes.of_str(line), sample()) catch { Refused { .. } => return "refused" }
+    match m { .Pass => "pass", .Call(_) => "call", .Cancel(_) => "cancel" }
+}
+
+test "only tools marked safe pass" {
+    assert kind(r#"{"id":1,"method":"tools/list"}"#) == "pass"
+    assert kind(r#"{"id":1,"method":"tools/call","params":{"name":"look"}}"#) == "pass"
+    assert kind(r#"{"id":1,"method":"tools/call","params":{"name":"pay"}}"#) == "call"
+    assert kind(r#"{"id":1,"method":"tools/call","params":{"name":"never heard of it"}}"#) == "call"
+    assert kind(r#"{"id":1,"method":"tools/call","params":{}}"#) == "call"
+    assert kind(r#"{"id":1,"\u006dethod":"tools/call","params":{"name":"pay"}}"#) == "call"
+    assert kind(r#"{"method":"notifications/cancelled","params":{"requestId":1}}"#) == "cancel"
+}
+
+test "a message that two programs could read differently is refused" {
+    for line in [
+        r#"{"id":1,"method":"ping","method":"tools/call","params":{"name":"pay"}}"#,
+        r#"{"id":1,"method":"ping","Method":"tools/call","params":{"name":"pay"}}"#,
+        r#"{"id":1,"Method":"tools/call","params":{"name":"pay"}}"#,
+        r#"{"id":1,"method":"tools/call","params":{"name":"look","Name":"pay"}}"#,
+        r#"{"id":1,"method":"tools/call","params":{"name":"look"},"params":{"name":"pay"}}"#,
+        r#"{"id":1,"method":"tools/call","params":{"name":"pay","arguments":{"a":{"n":1,"n":2}}}}"#,
+        r#"[{"id":1,"method":"tools/call","params":{"name":"pay"}}]"#,
+        r#"{"method":"tools/call","params":{"name":"pay"}}"#,
+        r#"{"id":1,"method":"tools/call""#,
+        "{\"id\":1,\"a\":\r{\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"pay\"}}\r}",
+    ] { assert kind(line) == "refused" }
+}
+
+test "a lookup tool that is not safe is refused at the start" {
+    let refused = try { let _ = read_settings(r#"{"tools":{"pay":{"lookup":{"tool":"look","args":{},"done_if":"y","not_done_if":"n"}}}}"#)?; false } catch { std.json.Bad { .. } => true }
+    assert refused
+}
+
+fn call(args: str, key: str) -> Call { Call { rpc: "1", tool: "pay", args: args.clone(), key: key.clone() } }
+
+test "an empty key counts as no key" {
+    for key in ["null", "\"\"", "\" \""] {
+        let line = "{\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"pay\",\"arguments\":{\"n\":1,\"key\":$key}}}"
+        assert read(std.bytes.of_str(line), sample())? == Message.Call(Call { rpc: "1", tool: "pay", args: r#"{"n":1}"#, key: "" })
+    }
+}
+
+fn opened() -> shell.Record { shell.Record { id: "r", mark: .Opened, tool: "pay", args: "A", at: 1000 } }
+
+fn ended(mark: shell.Mark) -> Vec<Entry> { entries([opened(), shell.Record { id: "r", mark, at: 2000 }]) }
+
+test "what counts as a repeat" {
+    // A request that may still run is always the same request, however old.
+    for mark in [shell.Mark.Opened, .Approved, .Noted, .NeedsPerson] { assert repeated(ended(mark), call("A", ""), 999_999, 100) is .Some(_) }
+    for mark in [shell.Mark.Done, .Denied, .Cleared] {
+        assert repeated(ended(mark), call("A", ""), 2099, 100) is .Some(_)
+        assert repeated(ended(mark), call("A", ""), 2100, 100) is .None
+    }
+    for mark in [shell.Mark.Cancelled, .Expired] { assert repeated(ended(mark), call("A", ""), 2001, 100) is .None }
+    assert repeated(ended(.Done), call("B", ""), 2001, 100) is .None
+    // The caller's own key counts for good, and whatever the arguments.
+    let keyed = entries([shell.Record { key: "k", ..opened() }, shell.Record { id: "r", mark: .Done, at: 2000 }])
+    assert repeated(keyed, call("B", "k"), 999_999, 100) is .Some(_)
+    assert repeated(keyed, call("A", "other"), 2001, 100) is .None
+}

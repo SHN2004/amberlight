@@ -1,0 +1,375 @@
+namespace gate
+
+/// One request, summed up from its log records.
+@derive(Eq, std.Json)
+pub struct Entry {
+    pub id: str,
+    pub tool: str,
+    pub args: str,
+    pub key: str,
+    pub mark: shell.Mark,
+    pub opened_at: i64,
+    /// When the last record was written.
+    pub at: i64,
+    pub result: str,
+    pub looked_up: bool,
+}
+
+// shortcut: reads the whole log for every change, which is fine for thousands of requests; start a
+// new state folder, or add an index, beyond that.
+pub fn entries(records: [shell.Record]) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let where: Map<str, u64> = Map.new()
+    for r in records {
+        if r.mark == shell.Mark.Opened {
+            let _ = where.insert(r.id.clone(), out.len())
+            out.push(Entry {
+                id: r.id.clone(), tool: r.tool.clone(), args: r.args.clone(), key: r.key.clone(),
+                mark: r.mark, opened_at: r.at, at: r.at, result: "", looked_up: false,
+            })
+        } else {
+            let i = where.get(r.id) ?? { continue }
+            out[i].mark = r.mark
+            out[i].at = r.at
+            out[i].result = r.result.clone()
+            out[i].looked_up = r.looked_up
+        }
+    }
+    out
+}
+
+/// The request that `call` repeats, if there is one. The caller's own key decides if it sent one;
+/// otherwise the same tool with the same arguments, for as long as the first may still run and then
+/// for `window` milliseconds.
+pub fn repeated(all: [Entry], call: Call, now: i64, window: i64) -> Option<Entry> {
+    let found: Option<Entry> = .None
+    for e in all {
+        if e.tool != call.tool || e.key != call.key { continue }
+        if call.key.is_empty() && e.args != call.args { continue }
+        let counts = match e.mark {
+            .Opened | .Approved | .Noted | .NeedsPerson => true,
+            .Cancelled | .Expired => false,
+            .Done | .Denied | .Cleared => !call.key.is_empty() || now - e.at < window,
+        }
+        if counts { found = .Some(e.clone()) }
+    }
+    found
+}
+
+/// What the server last said about a request.
+@derive(Eq, std.Json)
+pub struct Fact {
+    /// The lookup's answer, and when it came.
+    pub said: str = "",
+    pub at: i64 = 0,
+    /// Why the last try gave no clear answer.
+    pub trouble: str = "",
+}
+
+pub service Facts {
+    fn get(id: str) -> Fact;
+    fn set(id: str, fact: Fact);
+}
+
+pub layer Facts.Memory(): Facts {
+    let all: std.sync.Shared<std.sync.Mutex<Map<str, Fact>>> = std.sync.Shared.new_mutex<Map<str, Fact>>(Map.new())
+    fn get(id: str) -> Fact {
+        std.sync.Shared.with_mutex<Map<str, Fact>, Fact>(all) { mut m => m.get(id) ?? Fact {} }
+    }
+    fn set(id: str, fact: Fact) {
+        std.sync.Shared.with_mutex<Map<str, Fact>, ()>(all) { mut m => { let _ = m.insert(id.clone(), fact.clone()) } }
+    }
+}
+
+/// The server gave no usable answer.
+pub struct Silent { pub why: str }
+
+/// Runs a tool on the real server.
+pub service Upstream {
+    fn ask(tool: str, args: str) -> std.json.Value fails { Silent };
+}
+
+/// Messages to the client, and the picture the dashboard draws.
+pub service Front {
+    /// Writes one whole line, never mixed with another.
+    fn reply(line: str);
+    fn show(picture: str);
+}
+
+fn arguments(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.object().finish() }
+
+/// Turns the settings into what `shell` needs to know about a tool.
+pub layer Tools(settings: Settings): shell.Target needs { Upstream, Facts, std.sys.Clock } {
+    fn call(req: shell.Request) -> str fails { shell.NoReply } {
+        let rule = settings.rule(req.tool)
+        let args = req.args.clone()
+        if !rule.key_arg.is_empty() {
+            let given = arguments(req.args)
+            if given.get_view(rule.key_arg) is .None {
+                if given is .Object { keys, values } {
+                    let out = std.json.object()
+                    for i in 0..keys.len() { out.push(keys.get(i), values.get(i)) }
+                    out.push(rule.key_arg, .Str { value: req.id.clone() })
+                    args = std.json.encode(out.finish())
+                }
+            }
+        }
+        let trouble = try {
+            let result = Upstream.ask(req.tool, args)?
+            let .Some(why) = clear_result(result) else {
+                Facts.set(req.id, Fact { trouble: "", ..Facts.get(req.id) })
+                return std.json.encode(result)
+            }
+            why
+        } catch { Silent { why } => why }
+        Facts.set(req.id, Fact { trouble, ..Facts.get(req.id) })
+        fail shell.NoReply {}
+    }
+    fn happened(req: shell.Request) -> Option<str> fails { shell.NoReply } {
+        let .Some(lookup) = settings.rule(req.tool).lookup else { return .None }
+        let trouble = try {
+            let given = arguments(req.args)
+            let out = std.json.object()
+            if lookup.args is .Object { keys, values } {
+                for i in 0..keys.len() {
+                    let name = values.get(i).as_str() ?? ""
+                    let .Some(value) = given.get_view(name) else { fail Silent { why: "the call has no \"$name\" to look up" } }
+                    out.push(keys.get(i), value)
+                }
+            }
+            let result = Upstream.ask(lookup.tool, std.json.encode(out.finish()))?
+            if clear_result(result) is .Some(why) { fail Silent { why } }
+            let said = words(result)
+            Facts.set(req.id, Fact { said: said.clone(), at: shell.now_ms(), trouble: "" })
+            let done = says(said, lookup.done_if)
+            if done == says(said, lookup.not_done_if) {
+                fail Silent { why: "the lookup's answer matches neither or both of done_if and not_done_if" }
+            }
+            return if done { .Some(said) } else { .None }
+        } catch { Silent { why } => why }
+        Facts.set(req.id, Fact { trouble: "${lookup.tool}: $trouble", ..Facts.get(req.id) })
+        fail shell.NoReply {}
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Choice { Approve, Deny, LookAgain, Clear }
+
+pub enum Inbox {
+    Call(Call),
+    Cancel(str),
+    /// The server is ready for blood-gate's own requests.
+    Ready,
+    Choose { id: str, choice: Choice },
+    Stop,
+}
+
+/// A client request that has no answer yet.
+struct Waiter { rpc: str, id: str, since: i64 }
+
+/// Decides what happens to risky calls. It is the only owner of the log.
+pub linear struct Desk {
+    priv log: shell.Log,
+    priv settings: Settings,
+    priv waiters: Vec<Waiter>,
+    priv ready: bool,
+}
+
+pub fn Desk.open(path: str, settings: Settings) -> Desk needs { std.sys.Fs } fails { std.sys.IoError, shell.Damaged } {
+    Desk { log: shell.Log.open(path)?, settings: settings.clone(), waiters: [], ready: false }
+}
+
+pub fn Desk.close(move d: Desk) needs { std.sys.Fs } {
+    let Desk { log, .. } = move d
+    log.close()
+}
+
+fn request_of(e: Entry) -> shell.Request { shell.Request { id: e.id.clone(), tool: e.tool.clone(), args: e.args.clone() } }
+
+fn entry(d: Desk, id: str) -> Option<Entry> {
+    for e in entries(d.log.records) { if e.id == id { return .Some(e.clone()) } }
+    .None
+}
+
+fn reply(line: str) needs { Front } { Front.reply(line) }
+
+/// Handles one message, then answers every client request that can be answered.
+pub fn Desk.take(mut d: Desk, move message: Inbox)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, shell.Target, Facts, Front }
+    fails { std.sys.IoError, std.os.Errno }
+{
+    // An old request or approval must not slip through before the next tick.
+    expire(mut d)?
+    match move message {
+        .Call(call) => receive(mut d, call)?,
+        .Cancel(rpc) => cancel(mut d, rpc)?,
+        .Ready => {
+            d.ready = true
+            for e in entries(d.log.records) {
+                if e.mark == shell.Mark.Opened { look(request_of(e)) }
+                // Work that a crash interrupted.
+                carry_on(mut d, e)?
+            }
+        },
+        .Choose { id, choice } => {
+            if entry(d, id) is .Some(e) { choose(mut d, e, choice)? }
+        },
+        .Stop => {},
+    }
+    d.tick()?
+}
+
+/// Lets old requests expire and tells agents that have waited long enough to come back later.
+pub fn Desk.tick(mut d: Desk) needs { std.sys.Fs, std.sys.Clock, Facts, Front } fails { std.sys.IoError } {
+    expire(mut d)?
+    let now = shell.now_ms()
+    let all = entries(d.log.records)
+    let left: Vec<Waiter> = []
+    for w in d.waiters {
+        let answered = false
+        for e in all {
+            if e.id != w.id { continue }
+            if e.mark == shell.Mark.Opened && now - w.since < d.settings.hold_seconds * 1000 { continue }
+            reply(answer(w.rpc, e))
+            answered = true
+        }
+        if !answered { left.push(Waiter { rpc: w.rpc.clone(), id: w.id.clone(), since: w.since }) }
+    }
+    d.waiters = left
+    Front.show(picture(d, all))
+}
+
+fn lifetime(d: Desk, tool: str) -> i64 { (d.settings.rule(tool).approval_minutes ?? d.settings.approval_minutes) * 60_000 }
+
+fn expire(mut d: Desk) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let now = shell.now_ms()
+    for e in entries(d.log.records) {
+        if now - e.at < lifetime(d, e.tool) { continue }
+        let config = d.settings.rule(e.tool).config()
+        if e.mark == shell.Mark.Opened || e.mark == shell.Mark.Approved {
+            let _ = shell.close(mut d.log, e.id, .Expired, config)?
+        }
+        // It may have run, so it cannot expire. It must not be sent again this late either.
+        if e.mark == shell.Mark.Noted { let _ = shell.give_up(mut d.log, e.id, config)? }
+    }
+}
+
+fn receive(mut d: Desk, call: Call)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, shell.Target, Front }
+    fails { std.sys.IoError, std.os.Errno }
+{
+    let now = shell.now_ms()
+    let id: str = ""
+    if repeated(entries(d.log.records), call, now, d.settings.repeat_minutes * 60_000) is .Some(e) {
+        if e.args != call.args {
+            reply(say(call.rpc, "blood-gate: this idempotency key was already used with other arguments, so the call was not run.", true))
+            return
+        }
+        id = e.id.clone()
+        d.waiters.push(Waiter { rpc: call.rpc.clone(), id: id.clone(), since: now })
+        carry_on(mut d, e)?
+        return
+    }
+    id = "gate-${std.enc.hex_str(std.sys.Random.bytes(16)?)}"
+    let req = shell.Request { id: id.clone(), tool: call.tool.clone(), args: call.args.clone() }
+    // The id is new, so it cannot clash with another request.
+    shell.open(mut d.log, req, call.key) catch {
+        shell.Mismatch {} => return,
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+    }
+    d.waiters.push(Waiter { rpc: call.rpc.clone(), id, since: now })
+    look(req)
+}
+
+fn cancel(mut d: Desk, rpc: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let left: Vec<Waiter> = []
+    let ids: Vec<str> = []
+    for w in d.waiters {
+        if w.rpc == rpc { ids.push(w.id.clone()) } else { left.push(Waiter { rpc: w.rpc.clone(), id: w.id.clone(), since: w.since }) }
+    }
+    d.waiters = left
+    for id in ids {
+        // Another request may still want the same call.
+        let wanted = false
+        for w in d.waiters { if w.id == id { wanted = true } }
+        if wanted { continue }
+        if entry(d, id) is .Some(e) { let _ = shell.close(mut d.log, id, .Cancelled, d.settings.rule(e.tool).config())? }
+    }
+}
+
+/// Asks the server about `req`. The answer lands in `Facts`, so there is nothing to return.
+fn look(req: shell.Request) needs { shell.Target } {
+    let _ = shell.Target.happened(req) catch { shell.NoReply {} => .None }
+}
+
+fn choose(mut d: Desk, e: Entry, choice: Choice)
+    needs { std.sys.Fs, std.sys.Clock, shell.Target } fails { std.sys.IoError }
+{
+    let config = d.settings.rule(e.tool).config()
+    match choice {
+        .Deny => { let _ = shell.close(mut d.log, e.id, .Denied, config)? },
+        .Clear => shell.clear(mut d.log, e.id)?,
+        .LookAgain => look(request_of(e)),
+        .Approve => {
+            // Without a clear answer the request keeps waiting, and the dashboard says why.
+            shell.approve(mut d.log, request_of(e), config) catch {
+                shell.NoReply {} => return,
+                std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+            }
+            if entry(d, e.id) is .Some(now) { carry_on(mut d, now)? }
+        },
+    }
+}
+
+/// Runs an approved request to its end, or as far as the server allows.
+// shortcut: one request at a time, so a silent server delays the others by up to `reply_seconds` for
+// each try; give each request its own task if that matters.
+fn carry_on(mut d: Desk, e: Entry) needs { std.sys.Fs, std.sys.Clock, shell.Target } fails { std.sys.IoError } {
+    if !d.ready || (e.mark != shell.Mark.Approved && e.mark != shell.Mark.Noted) { return }
+    let _ = shell.settle(mut d.log, request_of(e), d.settings.rule(e.tool).config()) catch {
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+        shell.NoReply {} => return,
+    }
+}
+
+fn answer(rpc: str, e: Entry) -> str needs { Facts } {
+    let fact = Facts.get(e.id)
+    let trouble = if fact.trouble.is_empty() { "" } else { " The last answer was: ${fact.trouble}" }
+    match e.mark {
+        .Done => if e.looked_up {
+            say(rpc, "blood-gate: this already happened, so it was not sent again. The server says: ${e.result}", false)
+        } else { result_line(rpc, e.result) },
+        .Opened => say(rpc, "blood-gate: this call is waiting for a person to approve it and has not run. Call again with exactly the same arguments to check on it.", true),
+        .Denied => say(rpc, "blood-gate: a person denied this call. It did not run. Do not try it again.", true),
+        .Expired | .Cancelled => say(rpc, "blood-gate: this call was not approved in time or was cancelled. It did not run.", true),
+        .NeedsPerson => say(rpc, "blood-gate: nobody can tell whether this call went through, so it was not sent again. A person has to check.$trouble", true),
+        .Cleared => say(rpc, "blood-gate: a person checked this call by hand and closed it.", true),
+        .Approved | .Noted => say(rpc, "blood-gate: this call is approved, but the server gave no clear answer. Call again with exactly the same arguments to continue.$trouble", true),
+    }
+}
+
+/// One request as the dashboard shows it.
+@derive(std.Json)
+struct Card { entry: Entry, fact: Fact, expires_at: i64, has_lookup: bool, answer: str }
+
+/// The newest finished requests to show.
+const HISTORY: u64 = 100
+
+fn picture(d: Desk, all: [Entry]) -> str needs { Facts } {
+    let cards: Vec<Card> = []
+    let finished: u64 = 0
+    for back in 0..all.len() {
+        let e = all[all.len() - 1 - back]
+        let open = e.mark == shell.Mark.Opened || e.mark == shell.Mark.Approved || e.mark == shell.Mark.Noted || e.mark == shell.Mark.NeedsPerson
+        if !open {
+            finished += 1
+            if finished > HISTORY { continue }
+        }
+        let said = if e.looked_up { e.result.clone() } else { words(arguments(e.result)) }
+        cards.push(Card {
+            entry: Entry { result: "", ..e.clone() }, fact: Facts.get(e.id),
+            expires_at: e.at + lifetime(d, e.tool), has_lookup: d.settings.rule(e.tool).lookup is .Some(_), answer: said,
+        })
+    }
+    std.json.encode(cards)
+}

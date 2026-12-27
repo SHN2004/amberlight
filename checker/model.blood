@@ -27,12 +27,13 @@ pub fn overpaid(s: core.State) -> bool { s.agent_payments.saturating_add(s.hand_
 @derive(Copy)
 struct Edge { from: core.State, event: core.Event, to: core.State }
 
-/// Rule 2: only an approval leaves `Ask`, and nothing is paid by the agent on the way out.
+/// Rule 2: only an approval leaves `Ask` for anything but a refusal, and nothing is paid by the agent on the way out.
 fn pays_only_after_approval(edges: [Edge]) -> bool {
     for e in edges {
         if e.from.phase == core.Phase.Ask {
             if e.to.agent_payments != 0 { return false }
-            if e.to.phase != core.Phase.Ask && e.event != core.Event.Approve { return false }
+            let refused = e.event == core.Event.Close && e.to.phase == core.Phase.Closed
+            if e.to.phase != core.Phase.Ask && e.event != core.Event.Approve && !refused { return false }
         }
     }
     true
@@ -40,7 +41,7 @@ fn pays_only_after_approval(edges: [Edge]) -> bool {
 
 /// Whether the agent is finished: paid, not needed, or handed to a person.
 fn settled(s: core.State) -> bool {
-    s.phase == core.Phase.Done || s.phase == core.Phase.NeedsPerson
+    s.phase == core.Phase.Done || s.phase == core.Phase.NeedsPerson || s.phase == core.Phase.Closed
 }
 
 /// Rule 3: from every situation, the agent can still finish.
@@ -67,9 +68,20 @@ fn can_pay_once(states: [core.State]) -> bool {
     false
 }
 
+/// Rule 5: a denied, cancelled or expired request was never sent, and nothing can start it again.
+fn closed_never_runs(states: [core.State], edges: [Edge]) -> bool {
+    for s in states {
+        if s.phase == core.Phase.Closed && (s.agent_payments != 0 || s.travelling != 0) { return false }
+    }
+    for e in edges {
+        if e.from.phase == core.Phase.Closed { return false }
+    }
+    true
+}
+
 pub enum Verdict {
     /// Rule 1 holds in every situation. The other rules were then checked on the same situations.
-    Proved { states: u64, approval: bool, finish: bool, pays: bool },
+    Proved { states: u64, approval: bool, finish: bool, pays: bool, closed: bool },
     Violated(Vec<core.Event>),
     /// The checker did not finish. Never a proof.
     Undecided(str),
@@ -98,6 +110,7 @@ pub fn check(config: core.Config, faults: u32) -> Verdict {
             approval: pays_only_after_approval(edges),
             finish: can_always_finish(states, edges),
             pays: can_pay_once(states),
+            closed: closed_never_runs(states, edges),
         }
     }
     Verdict.Undecided("the checker stopped before covering every situation")

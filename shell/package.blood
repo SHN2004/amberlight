@@ -1,6 +1,6 @@
 // Runs the rules for real: every decision is on disk before anything irreversible happens.
 Package {
     name: "shell"
-    caps: [.Fs]
+    caps: [.Fs, .Clock]
     deps: [Dep { name: "core" }]
 }

@@ -2,5 +2,5 @@
 Package {
     name: "bank"
     entry: "bank.main"
-    deps: [Dep { name: "core" }, Dep { name: "shell", caps: [.Fs] }]
+    deps: [Dep { name: "core" }, Dep { name: "shell", caps: [.Fs, .Clock] }]
 }

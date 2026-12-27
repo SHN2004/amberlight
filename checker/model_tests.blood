@@ -5,7 +5,7 @@ fn path(config: core.Config) -> Vec<core.Event> {
 }
 
 test "all four protections: 27 situations and every rule holds" {
-    assert check(core.protected(), FAULTS) is Verdict.Proved { states: 27, approval: true, finish: true, pays: true }
+    assert check(core.protected(), FAULTS) is Verdict.Proved { states: 27, approval: true, finish: true, pays: true, closed: true }
 }
 
 test "each missing protection has its expected shortest path" {
@@ -36,4 +36,18 @@ test "a key, or stopping for a person, survives delayed payments" {
     for tool in [core.Tool.Keyed, core.Tool.Unsure, core.Tool.Blind] {
         assert check(delayed(tool), FAULTS) is Verdict.Proved { approval: true, finish: true, pays: true, .. }
     }
+}
+
+test "a refused request never runs, and a late payment by hand is noticed" {
+    for tool in [core.Tool.Keyed, core.Tool.Unsure] {
+        assert check(changing(tool), FAULTS) is Verdict.Proved { approval: true, finish: true, pays: true, closed: true, .. }
+    }
+    // Planted break: without the second look, the same late payment is paid twice.
+    let careless = path(core.Config { fresh: false, ..changing(.Keyed) })
+    assert careless.len() > 0
+    let refused = core.State { phase: .Closed, ..core.start(0) }
+    let ran = core.State { agent_payments: 1, ..refused }
+    assert closed_never_runs([refused], [])
+    assert !closed_never_runs([ran], [])
+    assert !closed_never_runs([refused], [Edge { from: refused, event: .Pay, to: ran }])
 }

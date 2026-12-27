@@ -2,7 +2,7 @@ namespace bank
 
 /// `bank.main DIR`: refunds order 42 once, using `DIR/gate.log` and the fake bank's `DIR/books`.
 /// Run it again after a crash and it continues.
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() != 1 {
         std.sys.Stdio.eprintln("usage: bank.main DIR")
@@ -20,11 +20,11 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     }
 }
 
-fn refund(path: str) -> core.Phase needs { std.sys.Fs, shell.Bank } fails { std.sys.IoError, shell.Damaged, shell.NoReply, shell.Mismatch } {
-    let req = shell.Request { id: "refund-42", order: "42", amount: 2000 }
+fn refund(path: str) -> core.Phase needs { std.sys.Fs, std.sys.Clock, shell.Target } fails { std.sys.IoError, shell.Damaged, shell.NoReply, shell.Mismatch } {
+    let req = shell.Request { id: "refund-42", tool: "refund", args: "42 2000" }
     let log = shell.Log.open(path)?
     defer log.close()
-    shell.open(mut log, req)?
+    shell.open(mut log, req, "")?
     shell.approve(mut log, req, core.protected())?
     shell.settle(mut log, req, core.protected())?
 }

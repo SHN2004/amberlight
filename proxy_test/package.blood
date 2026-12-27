@@ -1,0 +1,7 @@
+// Runs the built blood-gate and the fake shop for real, and kills blood-gate at many moments.
+Package {
+    name: "proxy_test"
+    entry: "proxy_test.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

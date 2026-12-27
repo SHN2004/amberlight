@@ -1,0 +1,72 @@
+namespace gate
+
+/// How to ask the server whether a call already happened.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Lookup {
+    pub tool: str,
+    /// Lookup argument name to the name of the risky call's argument that fills it.
+    pub args: std.json.Value,
+    /// Text in the answer that means it happened, and text that means it did not. If neither or both
+    /// appear, the answer counts as unclear.
+    pub done_if: str,
+    pub not_done_if: str,
+    /// Whether "it did not happen" can no longer change once the server says it.
+    pub final: bool = false,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Rule {
+    /// Safe calls pass straight through. Anything else waits for a person.
+    pub safe: bool = false,
+    /// The argument that carries an idempotency key, if the tool has one.
+    pub key_arg: str = "",
+    pub lookup: Option<Lookup> = .None,
+    /// Overrides the global value.
+    pub approval_minutes: Option<i64> = .None,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Settings {
+    /// How long a request, or an approval that has not been used, stays valid.
+    pub approval_minutes: i64 = 60,
+    /// How long the same tool with the same arguments counts as a repeat.
+    pub repeat_minutes: i64 = 10,
+    /// How long the server may take to answer before the outcome counts as unknown.
+    pub reply_seconds: u64 = 30,
+    /// How long a call is kept open for a person before the agent is told to ask again later. Most
+    /// clients give up after 60 seconds.
+    pub hold_seconds: i64 = 45,
+    /// Tool name to `Rule`.
+    pub tools: std.json.Value = .Null,
+}
+
+/// Reads the settings and checks every tool's rule, so a typo is found at the start.
+pub fn read_settings(text: str) -> Settings fails { std.json.Bad } {
+    let s: Settings = std.json.decode<Settings>(text)?
+    if s.tools is .Object { values, .. } {
+        for i in 0..values.len() {
+            let rule: Rule = std.json.decode<Rule>(std.json.encode(values.get(i)))?
+            // Lookups run without asking anyone.
+            if rule.lookup is .Some(l) {
+                if !s.rule(l.tool).safe { fail std.json.Bad { at: 0, field: .None, expected: "\"safe\": true on the lookup tool ${l.tool}", found: .Null } }
+            }
+        }
+    }
+    s
+}
+
+/// A tool nobody described is risky, has no key and cannot be asked.
+pub fn Settings.rule(s: Settings, tool: str) -> Rule {
+    let .Some(v) = s.tools.get_view(tool) else { return Rule {} }
+    std.json.decode<Rule>(std.json.encode(v)) ?? Rule {}
+}
+
+pub fn Rule.config(r: Rule) -> core.Config {
+    let tool: core.Tool = if !r.key_arg.is_empty() { .Keyed } else if r.lookup is .Some(l) {
+        if l.final { .Final } else { .Unsure }
+    } else { .Blind }
+    core.Config { tool, delays: tool != core.Tool.Final, closes: true, late: true, gives_up: true, ..core.protected() }
+}

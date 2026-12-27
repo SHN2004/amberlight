@@ -1,0 +1,152 @@
+namespace gate
+
+const USAGE: str = "usage: blood-gate [--config FILE] [--state DIR] [--port N] -- SERVER [ARGUMENTS]"
+
+struct Options { config: str, state: str, port: u16, command: Vec<str> }
+
+/// Why blood-gate cannot start.
+struct Stop { why: str }
+
+fn options(args: [str]) -> Options fails { Stop } {
+    let o = Options { config: "", state: "", port: 0, command: [] }
+    let i: u64 = 0
+    while i < args.len() && args[i] != "--" {
+        if i + 1 >= args.len() { fail Stop { why: USAGE.clone() } }
+        let value = args[i + 1].clone()
+        match args[i] {
+            "--config" => o.config = value,
+            "--state" => o.state = value,
+            "--port" => {
+                let n = std.num.parse_u64(value) ?? 65536
+                if n > 65535 { fail Stop { why: "--port needs a number up to 65535" } }
+                o.port = n.to_u16()
+            },
+            _ => fail Stop { why: USAGE.clone() },
+        }
+        i += 2
+    }
+    for k in i + 1..args.len() { o.command.push(args[k].clone()) }
+    if o.command.is_empty() { fail Stop { why: USAGE.clone() } }
+    o
+}
+
+/// One folder for each server command and working folder, so that a restart finds its unfinished requests.
+fn default_state(command: [str]) -> str needs { std.sys.Env, std.sys.Fs } fails { Stop } {
+    let base = std.sys.Env.var("XDG_STATE_HOME") ?? {
+        let home = std.sys.Env.var("HOME") ?? { fail Stop { why: "HOME is not set, so use --state DIR" } }
+        std.path.join(home, ".local/state")
+    }
+    let here = std.sys.Fs.resolve(".") catch { _ => fail Stop { why: "cannot tell which folder this is, so use --state DIR" } }
+    let parts = command.to_vec()
+    parts.push(here)
+    let name = [0u8; 32]
+    std.crypto.sha256_into(std.bytes.of_str(std.json.encode(parts)), mut name)
+    std.path.join(base, "blood-gate/${std.enc.hex_str(name[0..8])}")
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll } {
+    provide { std.tasks.PoolTasks } {
+        try { run()? } catch { Stop { why } => { std.sys.Stdio.eprintln("blood-gate: $why"); 2 } }
+    }
+}
+
+fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Stop } {
+    let o = options(std.os.args())?
+    let settings = if o.config.is_empty() { Settings {} } else {
+        let text = std.sys.Fs.read_text(o.config) catch { _ => fail Stop { why: "cannot read ${o.config}" } }
+        read_settings(text) catch { std.json.Bad { at, expected, .. } => fail Stop { why: "${o.config}: expected $expected at byte $at" } }
+    }
+    let state = if o.state.is_empty() { default_state(o.command)? } else { o.state.clone() }
+    std.sys.Fs.make_dir_all(std.path.parent(state) ?? ".") catch { e => fail Stop { why: "$e" } }
+    // The records can hold private details, so a new folder is for this user only.
+    std.sys.Fs.create_dir_mode(state, 0x1c0) catch { e => { if !(e.kind is std.sys.IoKind.Exists) { fail Stop { why: "$e" } } } }
+    let desk = Desk.open(std.path.join(state, "log"), settings) catch {
+        std.sys.IoError { path, kind } => fail Stop { why: if kind is std.sys.IoKind.WouldBlock {
+            "another blood-gate is already using $state, so give this one its own --state DIR"
+        } else { "$path: ${kind.message()}" } },
+        shell.Damaged { line } => fail Stop { why: "$state/log is damaged at line $line, so nothing in it can be trusted" },
+    }
+    defer desk.close()
+    let token = std.enc.hex_str(std.sys.Random.bytes(24) catch { _ => fail Stop { why: "no random numbers" } })
+    let prefix = "blood-gate-${std.enc.hex_str(std.sys.Random.bytes(12) catch { _ => fail Stop { why: "no random numbers" } })}-"
+
+    let listener = http.listen(o.port) catch { e => fail Stop { why: "$e" } }
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) catch { e => fail Stop { why: "$e" } }
+
+    std.sys.Stdio.eprintln("blood-gate: approve calls at http://127.0.0.1:$port/?token=$token")
+    std.sys.Stdio.eprintln("blood-gate: keeping records in $state")
+
+    let queue = std.sync.Channel.unbounded<Outgoing>()
+    defer queue.release()
+    let answers = std.sync.Channel.unbounded<std.json.Value>()
+    defer answers.release()
+    let inbox = std.sync.Channel.unbounded<Inbox>()
+    defer inbox.release()
+    let out = queue.sink()
+    defer out.release()
+    let answered = answers.sink()
+    defer answered.release()
+    let post = inbox.sink()
+    defer post.release()
+    let meta = std.sync.Shared.new_mutex<str>("")
+    defer meta.release_mutex()
+    let picture = std.sync.Shared.new_mutex<str>("[]")
+    defer picture.release_mutex()
+
+    let stdout = std.sync.Shared.new_mutex<bool>(false)
+    defer stdout.release_mutex()
+
+    provide { Front.Live(picture, stdout) } { scope {
+        let server = fork {
+            let asked = try { run_server(o.command, queue, answered, prefix)? } catch {
+                std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("blood-gate: $path: ${kind.message()}"); false },
+                mcp.Error { message, .. } => { std.sys.Stdio.eprintln("blood-gate: $message"); false },
+            }
+            // Everything that matters is already on disk, so stopping here is as safe as a crash.
+            if !asked { std.sys.Stdio.eprintln("blood-gate: the server stopped") }
+            std.sys.Process.exit(if asked { 0 } else { 1 })
+        }
+        let client = fork {
+            let _: Option<()> = try listen_to_client(settings, out, post, meta)
+        }
+        let board = fork {
+            provide { Dashboard(token, picture, post) } {
+                let _: Option<()> = try http.serve_on(listener, http.ServeOptions {}, { _ => .Continue })
+            }
+            std.sys.Stdio.eprintln("blood-gate: the dashboard stopped, so nothing can be approved")
+            std.sys.Process.exit(1)
+        }
+        provide { Upstream.Live(out, answers, meta, prefix, settings.reply_seconds), Facts.Memory } {
+            provide { Tools(settings) } {
+                try { work(mut desk, inbox)? } catch {
+                    std.sys.IoError { path, kind } => {
+                        std.sys.Stdio.eprintln("blood-gate: cannot keep records: $path: ${kind.message()}")
+                        std.sys.Process.exit(1)
+                    },
+                    std.os.Errno { .. } => { std.sys.Stdio.eprintln("blood-gate: no random numbers"); std.sys.Process.exit(1) },
+                }
+            }
+        }
+        let _ = out.send(.Close)
+        server.join_ok()
+        client.join_ok()
+        board.join_ok()
+    } }
+    0
+}
+
+fn work(mut desk: Desk, inbox: std.sync.Channel<Inbox>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, shell.Target, Facts, Front }
+    fails { std.sys.IoError, std.os.Errno }
+{
+    loop {
+        match inbox.recv_timeout(1_000_000_000) {
+            .Ok(message) => {
+                if message is .Stop { return }
+                desk.take(move message)?
+            },
+            .Err(_) => desk.tick()?,
+        }
+    }
+}

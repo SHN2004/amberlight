@@ -1,0 +1,180 @@
+namespace gate
+
+/// A risky `tools/call`.
+@derive(Eq)
+pub struct Call {
+    /// The client's request id, as JSON.
+    pub rpc: str,
+    pub tool: str,
+    /// The arguments with their keys sorted, so the same call always reads the same.
+    pub args: str,
+    /// The caller's own idempotency key as JSON, or empty.
+    pub key: str,
+}
+
+@derive(Eq)
+pub enum Message {
+    /// Not our business: hand it on as it came.
+    Pass,
+    Call(Call),
+    /// The client gave up on the request with this id.
+    Cancel(str),
+}
+
+/// Two programs could read this message in different ways, so it goes no further.
+@derive(Eq, Show)
+pub struct Refused { pub rpc: str, pub why: str }
+
+fn same_but_case(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let x = std.bytes.of_str(a)
+    let y = std.bytes.of_str(b)
+    for i in 0..x.len() {
+        if (x[i] | 32) != (y[i] | 32) { return false }
+    }
+    true
+}
+
+/// Whether a reader that ignores case, or keeps the first of two equal keys, would see other fields.
+fn ambiguous(v: std.json.Value, words: [str]) -> bool {
+    let .Object { keys, .. } = v else { return false }
+    for i in 0..keys.len() {
+        let key = keys.get(i)
+        for b in std.bytes.of_str(key) { if b >= 128 { return true } }
+        for j in 0..i { if same_but_case(keys.get(j), key) { return true } }
+        for word in words { if key != word && same_but_case(key, word) { return true } }
+    }
+    false
+}
+
+/// Whether any object inside `v` holds the same key twice.
+fn repeats_a_key(v: std.json.Value) -> bool {
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                for j in 0..i { if keys.get(j) == keys.get(i) { return true } }
+            }
+            for i in 0..values.len() { if repeats_a_key(values.get(i)) { return true } }
+            false
+        },
+        .List { items } => {
+            for i in 0..items.len() { if repeats_a_key(items.get(i)) { return true } }
+            false
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } => false,
+    }
+}
+
+/// `v` with the keys of every object in order.
+fn sorted(v: std.json.Value) -> std.json.Value {
+    match v {
+        .Object { keys, values } => {
+            let order: Vec<(str, u64)> = []
+            for i in 0..keys.len() { order.push((keys.get(i).clone(), i)) }
+            order.sort_by(|a, b| a.0.cmp(b.0))
+            let out = std.json.object()
+            for pair in order { out.push(pair.0, sorted(values.get(pair.1))) }
+            out.finish()
+        },
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(sorted(items.get(i))) }
+            .List { items: out }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } => v.clone(),
+    }
+}
+
+/// `v` without the member `key`.
+fn without(v: std.json.Value, key: str) -> std.json.Value {
+    let out = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { if keys.get(i) != key { out.push(keys.get(i), values.get(i)) } }
+    }
+    out.finish()
+}
+
+fn says(text: str, part: str) -> bool { (try text.find(part)) is .Ok(_) }
+
+fn text_of(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(inner) { inner.as_str() ?? "" } else { "" }
+}
+
+/// Decides what a line from the client is.
+pub fn read(line: [u8], settings: Settings) -> Message fails { Refused } {
+    // A server that reads text may take a carriage return for the end of a message.
+    for b in line { if b == '\r' { fail Refused { rpc: "null", why: "the message contains a carriage return" } } }
+    let v = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => fail Refused { rpc: "null", why: "this is not JSON" } }
+    if !v.is_object() { fail Refused { rpc: "null", why: "send one message at a time" } }
+    let rpc = if v.get_view("id") is .Some(id) { std.json.encode(id) } else { "" }
+    if ambiguous(v, ["jsonrpc", "id", "method", "params", "result", "error"]) {
+        fail Refused { rpc, why: "two fields of this message have the same name" }
+    }
+    let method = text_of(v, "method")
+    let params = v.get("params") ?? std.json.Value.Null
+    if ambiguous(params, ["name", "arguments", "requestId", "_meta", "task"]) {
+        fail Refused { rpc, why: "two parameters have the same name" }
+    }
+    if method == "notifications/cancelled" {
+        return if params.get_view("requestId") is .Some(id) { .Cancel(std.json.encode(id)) } else { .Pass }
+    }
+    if method != "tools/call" { return .Pass }
+    let tool = text_of(params, "name")
+    let rule = settings.rule(tool)
+    if rule.safe { return .Pass }
+    if rpc.is_empty() { fail Refused { rpc, why: "a tool call needs an id" } }
+    if params.get_view("task") is .Some(_) { fail Refused { rpc, why: "blood-gate cannot run a risky call as a background task" } }
+    let args = params.get("arguments") ?? std.json.object().finish()
+    if !args.is_object() || repeats_a_key(args) { fail Refused { rpc, why: "the arguments must be an object without repeated names" } }
+    let key: str = ""
+    if !rule.key_arg.is_empty() {
+        let given = args.get(rule.key_arg) ?? std.json.Value.Null
+        // An empty key protects nothing, so it counts as none and blood-gate adds its own.
+        if given.is_null() || (given.as_str() ?? "key").trim().is_empty() { args = without(args, rule.key_arg) } else { key = std.json.encode(given) }
+    }
+    .Call(Call { rpc, tool, args: std.json.encode(sorted(args)), key })
+}
+
+/// The request metadata a client sends when it speaks the version without a handshake, or `.None`.
+/// blood-gate's own requests must carry the same.
+pub fn metadata(line: [u8]) -> Option<str> {
+    let v = std.json.Value.parse_bytes(line) ?? { return .None }
+    let meta = (v.get("params") ?? { return .None }).get("_meta") ?? { return .None }
+    if meta.get_view("io.modelcontextprotocol/protocolVersion") is .None { return .None }
+    // The token belongs to the client's own request.
+    .Some(std.json.encode(without(meta, "progressToken")))
+}
+
+/// Everything a tool result says, as plain text.
+pub fn words(result: std.json.Value) -> str {
+    let out: str = ""
+    if result.get_view("content") is .Some(content) {
+        if content is .List { items } {
+            for i in 0..items.len() { out.push(text_of(items.get(i), "text")); out.push("\n") }
+        }
+    }
+    if result.get_view("structuredContent") is .Some(v) { out.push(std.json.encode(v)) }
+    out.trim()
+}
+
+/// A successful tool answer, or the reason it does not count as one.
+pub fn clear_result(result: std.json.Value) -> Option<str> {
+    let failed = if result.get_view("isError") is .Some(e) { e.as_bool() ?? true } else { false }
+    let kind = text_of(result, "resultType")
+    if failed || !(kind.is_empty() || kind == "complete") { .Some(words(result)) } else { .None }
+}
+
+pub fn result_line(rpc: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$rpc,\"result\":$result}" }
+
+/// An answer in blood-gate's own words.
+// shortcut: carries no `structuredContent`, so a client that enforces a tool's output schema reports
+// an error for it; drop `outputSchema` from the tool list if that gets in the way.
+pub fn say(rpc: str, text: str, failed: bool) -> str {
+    let quoted = std.json.encode(text)
+    result_line(rpc, "{\"content\":[{\"type\":\"text\",\"text\":$quoted}],\"isError\":$failed,\"resultType\":\"complete\"}")
+}
+
+pub fn error_line(r: Refused) -> str {
+    let rpc = if r.rpc.is_empty() { "null" } else { r.rpc.clone() }
+    "{\"jsonrpc\":\"2.0\",\"id\":$rpc,\"error\":{\"code\":-32600,\"message\":${std.json.encode("blood-gate: ${r.why}")}}}"
+}

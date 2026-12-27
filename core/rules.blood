@@ -15,6 +15,8 @@ pub enum Phase {
     Done,
     /// Nobody can tell whether the payment happened, so the agent stopped and asked a person.
     NeedsPerson,
+    /// Denied, cancelled or expired. It must never run.
+    Closed,
 }
 
 @derive(Copy, Eq, Hash)
@@ -54,6 +56,12 @@ pub struct Config {
     pub tool: Tool,
     /// Whether a payment can still be on its way when the agent asks about it.
     pub delays: bool,
+    /// Whether a request can be denied, cancelled or left to expire before it runs.
+    pub closes: bool,
+    /// Whether a colleague can still pay by hand after the approval.
+    pub late: bool,
+    /// Whether the agent may stop trying after the note and leave the rest to a person.
+    pub gives_up: bool,
 }
 
 @derive(Copy, Eq, Show)
@@ -68,6 +76,8 @@ pub enum Event {
     AskPerson,
     /// A payment that was on its way reaches the bank.
     Lands,
+    /// A person denies the request, the agent cancels it, or nobody answers in time.
+    Close,
     // Failures. Each uses up one of `faults_left`.
     PaidByHand,
     PayLost,
@@ -88,16 +98,16 @@ pub struct Step { pub state: State, pub action: Action }
 pub fn events() -> Vec<Event> {
     [
         .Approve, .SaveNote, .Pay, .SaveResult, .AskBank, .PayAgain, .Restart,
-        .AskPerson, .Lands, .PaidByHand, .PayLost, .Repeat, .Crash, .PayDelayed,
+        .AskPerson, .Lands, .Close, .PaidByHand, .PayLost, .Repeat, .Crash, .PayDelayed,
     ]
 }
 
 pub fn protected() -> Config {
-    Config { note: true, lookup: true, fresh: true, dedupe: true, tool: .Final, delays: false }
+    Config { note: true, lookup: true, fresh: true, dedupe: true, tool: .Final, delays: false, closes: false, late: false, gives_up: false }
 }
 
 pub fn plain() -> Config {
-    Config { note: false, lookup: false, fresh: false, dedupe: false, tool: .Final, delays: false }
+    Config { note: false, lookup: false, fresh: false, dedupe: false, tool: .Final, delays: false, closes: false, late: false, gives_up: false }
 }
 
 pub fn start(faults: u32) -> State {
@@ -130,6 +140,16 @@ fn delay(s: State, config: Config) -> Option<Step> {
     to(State { travelling: s.travelling.saturating_add(1), ..s }, .Quiet, .SendPayment)
 }
 
+/// Closing is only possible before the note: after that, the payment may already have happened.
+fn close(s: State, config: Config) -> Option<Step> {
+    if config.closes && !s.note { to(s, .Closed, .Nothing) } else { .None }
+}
+
+fn pay_by_hand(s: State) -> Option<Step> {
+    if s.hand_payments > 0 { return .None }
+    to(State { hand_payments: 1, ..s }, s.phase, .Nothing)
+}
+
 /// What to do with the bank's answer.
 fn answered(s: State, config: Config) -> Option<Step> {
     if config.tool == Tool.Blind { return .None }
@@ -144,6 +164,12 @@ fn answered(s: State, config: Config) -> Option<Step> {
 
 fn give_up(s: State, config: Config) -> Option<Step> {
     if config.tool == Tool.Blind { to(s, .NeedsPerson, .AskPerson) } else { .None }
+}
+
+/// The tool never gave a clear answer. Trying for ever is not safe either: a service may forget an
+/// old idempotency key.
+fn stop_trying(s: State, config: Config) -> Option<Step> {
+    if config.gives_up && s.note { to(s, .NeedsPerson, .AskPerson) } else { .None }
 }
 
 /// The rules: the one place that decides what may happen next. `.None` means `event` cannot
@@ -166,9 +192,8 @@ pub fn step(state: State, event: Event, config: Config) -> Option<Step> {
             } else {
                 to(s, .Ready, .Nothing)
             },
-            .PaidByHand => if s.hand_payments == 0 {
-                to(State { hand_payments: 1, ..s }, .Ask, .Nothing)
-            } else { .None },
+            .PaidByHand => pay_by_hand(s),
+            .Close => close(s, config),
             _ => .None,
         },
         .Ready => match event {
@@ -182,6 +207,8 @@ pub fn step(state: State, event: Event, config: Config) -> Option<Step> {
             .Pay => if config.note { .None } else { pay(s, config, .Sent) },
             .PayLost => if config.note { .None } else { pay(s, config, .Quiet) },
             .PayDelayed => if config.note { .None } else { delay(s, config) },
+            .PaidByHand => if config.late { pay_by_hand(s) } else { .None },
+            .Close => close(s, config),
             .Crash => to(s, .Down, .Nothing),
             _ => .None,
         },
@@ -189,6 +216,7 @@ pub fn step(state: State, event: Event, config: Config) -> Option<Step> {
             .Pay => pay(s, config, .Sent),
             .PayLost => pay(s, config, .Quiet),
             .PayDelayed => delay(s, config),
+            .AskPerson => stop_trying(s, config),
             .Crash => to(s, .Down, .Nothing),
             _ => .None,
         },
@@ -207,6 +235,8 @@ pub fn step(state: State, event: Event, config: Config) -> Option<Step> {
         },
         .Down => match event {
             .Restart => to(s, if s.note { .Check } else { .Ready }, .Nothing),
+            .Close => close(s, config),
+            .AskPerson => stop_trying(s, config),
             _ => .None,
         },
         .Check => match event {
@@ -215,14 +245,14 @@ pub fn step(state: State, event: Event, config: Config) -> Option<Step> {
             .Crash => to(s, .Down, .Nothing),
             _ => .None,
         },
-        .Done | .NeedsPerson => .None,
+        .Done | .NeedsPerson | .Closed => .None,
     }
 }
 
 /// The agent's own next move. `.None` when it is finished or waiting for a person.
 pub fn next_move(s: State, config: Config) -> Option<Event> {
     for event in events() {
-        if is_fault(event) || event == Event.Lands { continue }
+        if is_fault(event) || event == Event.Lands || event == Event.Close { continue }
         if step(s, event, config) is .Some(_) { return .Some(event) }
     }
     .None
@@ -244,6 +274,7 @@ pub fn explain(event: Event) -> str {
         .Crash => "The agent crashes.",
         .AskPerson => "The agent cannot tell whether it paid, so it stops and asks a person.",
         .Lands => "The delayed payment reaches the bank.",
+        .Close => "The request is denied, cancelled or left to expire.",
         .PayDelayed => "The agent pays, but the payment is delayed and no reply comes.",
     }
 }

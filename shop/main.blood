@@ -1,0 +1,83 @@
+namespace shop
+
+@derive(std.Json)
+struct Order { order_id: str }
+
+@derive(std.Json)
+struct Refund { order_id: str, amount: u64, idempotency_key: str = "" }
+
+fn append(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str("$line\n"))?
+}
+
+/// The first line of the books that starts with `start`.
+fn booked(books: str, start: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists(books)? { return .None }
+    for line in std.sys.Fs.read_text(books)?.lines() {
+        if line.starts_with(start) { return .Some(line.clone()) }
+    }
+    .None
+}
+
+fn run(dir: str, call: mcp.Tool.Call) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let books = std.path.join(dir, "books")
+    let args = call.arguments_raw.clone()
+    // Every call that reaches the shop, including repeats that change nothing.
+    append(std.path.join(dir, "calls"), "${call.name} $args")?
+    match call.name {
+        "get_order" => {
+            let o: Order = std.json.decode<Order>(args)?
+            if booked(books, "refund ${o.order_id} ")? is .Some(line) { "order ${o.order_id}: refunded=yes ($line)" } else { "order ${o.order_id}: refunded=no" }
+        },
+        "refund_order" => {
+            let r: Refund = std.json.decode<Refund>(args)?
+            if r.amount > 100000 { fail std.Malformed { at: 0 } }
+            let line = "refund ${r.order_id} ${r.amount} ${r.idempotency_key}"
+            // The same key counts once.
+            if r.idempotency_key.is_empty() || booked(books, line)? is .None { append(books, line)? }
+            "refunded ${r.amount} for order ${r.order_id}"
+        },
+        _ => {
+            let o: Order = std.json.decode<Order>(args)?
+            append(books, "voucher ${o.order_id}")?
+            "sent a voucher for order ${o.order_id}"
+        },
+    }
+}
+
+/// `shop.main DIR [MILLISECONDS]`: keeps its books in `DIR/books` and answers risky calls after a pause.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.is_empty() { std.sys.Stdio.eprintln("usage: shop DIR [MILLISECONDS]"); return 2 }
+    let pause = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 0 } else { 0 }
+    try {
+        let order = mcp.Schema.parse(r#"{"type":"object","properties":{"order_id":{"type":"string"}},"required":["order_id"]}"#)?
+        let again = mcp.Schema.parse(r#"{"type":"object","properties":{"order_id":{"type":"string"}},"required":["order_id"]}"#)?
+        let refund = mcp.Schema.parse(r#"{"type":"object","properties":{"order_id":{"type":"string"},"amount":{"type":"integer"},"idempotency_key":{"type":"string"}},"required":["order_id","amount"]}"#)?
+        let catalog = mcp.Catalog.new(tools: [
+            mcp.Tool.new("get_order", "Look up an order.", move order),
+            mcp.Tool.new("refund_order", "Refund an order.", move refund),
+            mcp.Tool.new("send_voucher", "Send the customer a voucher.", move again),
+        ])?
+        let session = mcp.Session.new(mcp.Session.Config.new("shop", "0.1.0"), move catalog)?
+        let runner = mcp.stdio.Runner.new()
+        while runner.next(mut session)? is .Some(event) {
+            match move event {
+                .CallTool(call) => {
+                    let out = try { mcp.Tool.Result.text(run(args[0], call)?) } catch {
+                        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => mcp.Tool.Result.error("that did not work"),
+                    }
+                    if call.name != "get_order" { std.sys.Clock.sleep(std.time.millis(pause.to_i64())) }
+                    let _ = session.reply_tool(call.id, move out)
+                },
+                _ => {},
+            }
+        }
+        0
+    } catch {
+        mcp.Error { message, .. } => { std.sys.Stdio.eprintln("shop: $message"); 1 },
+        mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln("shop: $message"); 1 },
+    }
+}

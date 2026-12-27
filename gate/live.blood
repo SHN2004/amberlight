@@ -1,0 +1,147 @@
+namespace gate
+
+/// Bytes for the server's stdin.
+pub enum Outgoing { Line(str), Close }
+
+/// Sends blood-gate's own requests to the server and waits for the answer.
+pub layer Upstream.Live(
+    out: std.sync.Sink<Outgoing>, answers: std.sync.Channel<std.json.Value>,
+    meta: std.sync.Shared<std.sync.Mutex<str>>, prefix: str, wait_seconds: u64,
+): Upstream needs { std.sys.Clock } {
+    let count: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+
+    fn ask(tool: str, args: str) -> std.json.Value fails { Silent } {
+        let n = std.sync.Shared.with_mutex<u64, u64>(count) { mut n => { n += 1; n } }
+        let id = "$prefix$n"
+        let extra = std.sync.Shared.with_mutex<str, str>(meta) { mut m => m.clone() }
+        let more = if extra.is_empty() { "" } else { ",\"_meta\":$extra" }
+        let head = r#"{"jsonrpc":"2.0","method":"tools/call","id":"#
+        let sent = out.send(.Line("$head\"$id\",\"params\":{\"name\":${std.json.encode(tool)},\"arguments\":$args$more}}"))
+        if sent is .Err(_) { fail Silent { why: "the server has stopped" } }
+        let deadline = std.sys.Clock.now() + wait_seconds * 1_000_000_000
+        loop {
+            let now = std.sys.Clock.now()
+            if now >= deadline { fail Silent { why: "no answer within $wait_seconds seconds" } }
+            match answers.recv_timeout(deadline - now) {
+                .Ok(v) => {
+                    // A late answer to an earlier request says nothing about this one.
+                    if text_of(v, "id") != id { continue }
+                    if v.get_view("result") is .Some(result) { return result.to_owned() }
+                    let why = if v.get_view("error") is .Some(e) { text_of(e, "message") } else { "an answer without a result" }
+                    fail Silent { why }
+                },
+                .Err(_) => fail Silent { why: "no answer within $wait_seconds seconds" },
+            }
+        }
+    }
+}
+
+pub layer Front.Live(picture: std.sync.Shared<std.sync.Mutex<str>>, stdout: std.sync.Shared<std.sync.Mutex<bool>>): Front needs { std.sys.Stdio } {
+    // Three tasks write to the client. Without the lock, long lines get mixed once its pipe is full.
+    fn reply(line: str) { std.sync.Shared.with_mutex<bool, ()>(stdout) { mut _held => print(line) } }
+    fn show(next: str) { std.sync.Shared.with_mutex<str, ()>(picture) { mut p => p = next.clone() } }
+}
+
+/// One whole message to the client. If the client has gone, its stdin closes too and that ends the run.
+fn print(line: str) needs { std.sys.Stdio } {
+    let _: Option<()> = try std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("$line\n"))
+}
+
+/// Cuts a stream into lines.
+struct Lines { framer: mcp.LineFramer, line: std.bytes.Bytes }
+
+/// The longest message either side may send.
+const MAX_MESSAGE: u64 = 16 * 1024 * 1024
+
+fn Lines.new() -> Lines fails { mcp.Error } {
+    Lines { framer: mcp.LineFramer.new(MAX_MESSAGE)?, line: std.bytes.Bytes.new() }
+}
+
+/// The whole lines that `chunk` completes. `.None` stands for one that was too long.
+fn Lines.feed(mut l: Lines, chunk: [u8]) -> Vec<Option<str>> {
+    let out: Vec<Option<str>> = []
+    let at: u64 = 0
+    while at < chunk.len() {
+        match l.framer.feed(chunk[at..chunk.len()], mut l.line) {
+            .Line(used) => { at += used; out.push(.Some(std.text.from_utf8_lossy(l.line.view_of()))) },
+            .TooLong(used) => { at += used; out.push(.None) },
+            .NeedMore => break,
+        }
+    }
+    out
+}
+
+/// Reads the client until it hangs up.
+fn listen_to_client(settings: Settings, out: std.sync.Sink<Outgoing>, inbox: std.sync.Sink<Inbox>, meta: std.sync.Shared<std.sync.Mutex<str>>)
+    needs { std.sys.Stdio, Front } fails { std.sys.IoError, mcp.Error }
+{
+    defer { let _ = inbox.send(.Stop) }
+    let lines = Lines.new()?
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        chunk.clear()
+        if std.sys.Stdio.read_in_max(mut chunk, 65536)? == 0 { return }
+        for found in lines.feed(chunk.view_of()) {
+            let .Some(line) = found else { Front.reply(error_line(Refused { rpc: "null", why: "the message is too long" })); continue }
+            if metadata(std.bytes.of_str(line)) is .Some(next) {
+                let first = std.sync.Shared.with_mutex<str, bool>(meta) { mut m => { let empty = m.is_empty(); m = next.clone(); empty } }
+                if first { let _ = inbox.send(.Ready) }
+            }
+            let message = read(std.bytes.of_str(line), settings) catch { r => { Front.reply(error_line(r)); continue } }
+            match move message {
+                .Call(call) => { let _ = inbox.send(.Call(call)) },
+                .Cancel(rpc) => {
+                    // Only one of the two knows this id. The other ignores it, as the protocol asks.
+                    let _ = out.send(.Line(line.clone()))
+                    let _ = inbox.send(.Cancel(rpc))
+                },
+                .Pass => {
+                    let _ = out.send(.Line(line.clone()))
+                    if says(line, "\"notifications/initialized\"") { let _ = inbox.send(.Ready) }
+                },
+            }
+        }
+    }
+}
+
+/// How long the server may take to stop once its input is closed.
+const GRACE_NS: u64 = 2_000_000_000
+
+/// Starts and owns the server process: writes what is queued, and sorts what it says into answers for
+/// blood-gate and everything else, which is the client's.
+// shortcut: Blood's child handle cannot be read and written by two tasks at once, so this looks for
+// queued messages every 5 ms; use two tasks once the handle can be split.
+fn run_server(program: [str], queue: std.sync.Channel<Outgoing>, answers: std.sync.Sink<std.json.Value>, prefix: str) -> bool
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, Front } fails { std.sys.IoError, mcp.Error }
+{
+    let command = std.sys.command(program[0])
+    for i in 1..program.len() { std.sys.arg(mut command, program[i]) }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stderr: .Inherit, ..std.sys.SpawnOptions.piped() })?
+    defer child.abort()
+    let lines = Lines.new()?
+    let chunk = std.bytes.Bytes.new()
+    let closing: Option<u64> = .None
+    loop {
+        while queue.try_recv() is .Ok(next) {
+            match move next {
+                .Line(line) => child.write_all(std.bytes.of_str("$line\n"))?,
+                .Close => { child.close_stdin(); closing = .Some(std.sys.Clock.now() + GRACE_NS) },
+            }
+        }
+        if closing is .Some(deadline) { if std.sys.Clock.now() > deadline { return true } }
+        chunk.clear()
+        let got = child.read_stdout_within(mut chunk, 5_000_000) catch {
+            e => { if e.kind is std.sys.IoKind.TimedOut { continue }; fail e },
+        }
+        if got == 0 { return closing is .Some(_) }
+        for found in lines.feed(chunk.view_of()) {
+            let .Some(line) = found else { std.sys.Stdio.eprintln("blood-gate: dropped a message from the server that was too long"); continue }
+            let v = std.json.Value.parse(line) ?? {
+                // Stdout carries messages only.
+                std.sys.Stdio.eprintln("server: $line")
+                continue
+            }
+            if v.get_view("method") is .None && text_of(v, "id").starts_with(prefix) { let _ = answers.send(v) } else { Front.reply(line) }
+        }
+    }
+}

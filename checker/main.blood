@@ -31,17 +31,30 @@ fn delayed_cases() -> Vec<Case> {
     ]
 }
 
+/// A request can be refused, and a colleague can pay between the approval and the note.
+fn changing(tool: core.Tool) -> core.Config {
+    core.Config { closes: true, late: true, gives_up: true, ..delayed(tool) }
+}
+
+fn changing_cases() -> Vec<Case> {
+    [
+        Case { name: "Refusals, and a colleague who pays after the approval, with an idempotency key", config: changing(.Keyed) },
+        Case { name: "The same, but the order is not checked again", config: core.Config { fresh: false, ..changing(.Keyed) } },
+    ]
+}
+
 fn answer(holds: bool) -> str { if holds { "holds" } else { "BROKEN" } }
 
 fn describe(c: Case) -> str {
     let out = "${c.name}\n"
     match check(c.config, FAULTS) {
-        Verdict.Proved { states, approval, finish, pays } => {
+        Verdict.Proved { states, approval, finish, pays, closed } => {
             out.push("  Proved: $states situations, up to $FAULTS failures\n")
             out.push("  1. never more than one payment: holds\n")
             out.push("  2. no payment before approval: ${answer(approval)}\n")
             out.push("  3. can always finish: ${answer(finish)}\n")
             out.push("  4. can finish with exactly one agent payment: ${answer(pays)}\n")
+            if c.config.closes { out.push("  5. a refused request never runs: ${answer(closed)}\n") }
         },
         Verdict.Violated(steps) => {
             out.push("  Violated: the customer is paid twice in ${steps.len()} steps\n")
@@ -54,5 +67,6 @@ fn describe(c: Case) -> str {
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     for c in cases() { std.sys.Stdio.write_out("${describe(c)}\n")? }
+    for c in changing_cases() { std.sys.Stdio.write_out("${describe(c)}\n")? }
     for c in delayed_cases() { std.sys.Stdio.write_out("${describe(c)}\n")? }
 }

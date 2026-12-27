@@ -1,0 +1,7 @@
+// A fake shop with fake money, as an MCP server. For tests and for trying blood-gate.
+Package {
+    name: "shop"
+    entry: "shop.main"
+    caps: [.Fs, .Stdio, .Env, .Clock]
+    deps: [Dep { name: "mcp", source: .Blood }, Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }]
+}

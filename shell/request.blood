@@ -1,0 +1,139 @@
+namespace shell
+
+/// The tool gave no clear answer, so nobody knows whether it acted.
+@derive(Copy, Eq, Show)
+pub struct NoReply {}
+
+/// The same id was used before for something else.
+@derive(Copy, Eq, Show)
+pub struct Mismatch {}
+
+/// The tool that moves the money.
+pub service Target {
+    /// Runs `req` for real and returns the answer. `req.id` is the same every time one request is sent.
+    fn call(req: Request) -> str fails { NoReply };
+    /// What the tool says about `req` if anyone has already done it, or `.None` if nobody has or it
+    /// cannot be asked.
+    fn happened(req: Request) -> Option<str> fails { NoReply };
+}
+
+/// One call, word for word. An approval covers exactly this.
+@derive(Eq)
+pub struct Request { pub id: str, pub tool: str, pub args: str }
+
+fn mark(id: str, mark: Mark) -> Record { Record { id: id.clone(), mark } }
+
+/// Where `id` stands according to the log alone, as a process that has just restarted.
+pub fn state_of(records: [Record], id: str) -> core.State {
+    let s = core.start(std.u32.MAX)
+    for r in records {
+        if r.id != id { continue }
+        s = match r.mark {
+            .Opened => s,
+            .Approved => core.State { phase: .Down, ..s },
+            .Noted => core.State { phase: .Down, note: true, ..s },
+            .Done => core.State { phase: .Done, ..s },
+            .NeedsPerson | .Cleared => core.State { phase: .NeedsPerson, ..s },
+            .Denied | .Cancelled | .Expired => core.State { phase: .Closed, ..s },
+        }
+    }
+    s
+}
+
+/// Records a request that waits for approval. Sending the same one again changes nothing.
+/// `key` is the caller's own, or empty.
+pub fn open(mut log: Log, req: Request, key: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Mismatch } {
+    for r in log.records {
+        if r.id == req.id && r.mark == Mark.Opened {
+            if r.tool != req.tool || r.args != req.args { fail Mismatch {} }
+            return
+        }
+    }
+    log.append(Record { id: req.id.clone(), mark: .Opened, tool: req.tool.clone(), args: req.args.clone(), key: key.clone() })?
+}
+
+/// The `Done` record, with what the lookup said.
+fn found(id: str, said: str) -> Record { Record { result: said.clone(), looked_up: true, ..mark(id, .Done) } }
+
+/// Records why a request must never run. Returns whether it was still early enough.
+pub fn close(mut log: Log, id: str, why: Mark, config: core.Config) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if core.step(state_of(log.records, id), .Close, config) is .None { return false }
+    log.append(mark(id, why))?
+    true
+}
+
+/// Stops trying and leaves the request to a person. Returns whether the rules allow it.
+pub fn give_up(mut log: Log, id: str, config: core.Config) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if core.step(state_of(log.records, id), .AskPerson, config) is .None { return false }
+    log.append(mark(id, .NeedsPerson))?
+    true
+}
+
+/// A person has dealt with a request that nobody could settle.
+pub fn clear(mut log: Log, id: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if state_of(log.records, id).phase == core.Phase.NeedsPerson { log.append(mark(id, .Cleared))? }
+}
+
+/// Applies a person's approval after asking the tool again.
+pub fn approve(mut log: Log, req: Request, config: core.Config) needs { std.sys.Fs, std.sys.Clock, Target } fails { std.sys.IoError, NoReply } {
+    let s = state_of(log.records, req.id)
+    if s.phase != core.Phase.Ask { return }
+    let said = Target.happened(req)?
+    if said is .Some(_) { s.hand_payments = 1 }
+    if core.step(s, .Approve, config) is .Some(next) {
+        log.append(if next.state.phase == core.Phase.Done { found(req.id, said ?? "") } else { mark(req.id, .Approved) })?
+    }
+}
+
+/// Times to send one request in one go before leaving the rest for later.
+const TRIES: u32 = 3
+
+/// Carries an approved refund to its end, from wherever the log says it stopped. `NoReply` means
+/// the tool is not answering: nothing is lost, and calling again continues.
+pub fn settle(mut log: Log, req: Request, config: core.Config) -> core.Phase needs { std.sys.Fs, std.sys.Clock, Target } fails { std.sys.IoError, NoReply } {
+    let s = state_of(log.records, req.id)
+    if s.phase == core.Phase.Ask { return s.phase }
+    let sent: u32 = 0
+    let done = mark(req.id, .Done)
+    while core.next_move(s, config) is .Some(event) {
+        // The approval may be old by now, so look once more just before committing to pay.
+        if event == core.Event.SaveNote {
+            if Target.happened(req)? is .Some(said) {
+                s.hand_payments = 1
+                done = found(req.id, said)
+            }
+        }
+        let .Some(planned) = core.step(s, event, config) else { break }
+        let next = planned
+        match planned.action {
+            .SendPayment => {
+                if sent == TRIES {
+                    if give_up(mut log, req.id, config)? { return .NeedsPerson }
+                    fail NoReply {}
+                }
+                sent += 1
+                let answer: Option<str> = try { .Some(Target.call(req)?) } catch { NoReply {} => .None }
+                if answer is .Some(result) {
+                    done = Record { result, ..mark(req.id, .Done) }
+                } else {
+                    let .Some(unsure) = core.step(s, .PayLost, config) else { break }
+                    next = unsure
+                }
+            },
+            .AskBank => {
+                // The tool's answer replaces whatever the agent believed.
+                let said = Target.happened(req)?
+                let known = core.State { agent_payments: if said is .Some(_) { 1 } else { 0 }, ..s }
+                let .Some(told) = core.step(known, event, config) else { break }
+                next = told
+                if said is .Some(text) { done = found(req.id, text) }
+            },
+            .SaveNote => log.append(mark(req.id, .Noted))?,
+            .Nothing | .SaveResult | .AskPerson => {},
+        }
+        s = next.state
+        if s.phase == core.Phase.Done { log.append(done.clone())? }
+        if s.phase == core.Phase.NeedsPerson { log.append(mark(req.id, .NeedsPerson))? }
+    }
+    s.phase
+}
