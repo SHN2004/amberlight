@@ -17,7 +17,7 @@ pub layer Dashboard(token: str, picture: std.sync.Shared<std.sync.Mutex<str>>, i
             if req.route_id() == 0 && query.starts_with("token=") { query[6..query.len()].clone() } else { "" }
         }
         if !std.crypto.ct_eq(std.bytes.of_str(given), std.bytes.of_str(token)) {
-            return http.Response.text(403, "Open the address that blood-gate printed when it started.\n")
+            return http.Response.text(403, "Open the address that Amberlight printed when it started.\n")
         }
         if http.unmatched_response(req) is .Some(other) { return other }
         let made = match req.route_id() {

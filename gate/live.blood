@@ -3,7 +3,7 @@ namespace gate
 /// Bytes for the server's stdin.
 pub enum Outgoing { Line(str), Close }
 
-/// Sends blood-gate's own requests to the server and waits for the answer.
+/// Sends Amberlight's own requests to the server and waits for the answer.
 pub layer Upstream.Live(
     out: std.sync.Sink<Outgoing>, answers: std.sync.Channel<std.json.Value>,
     meta: std.sync.Shared<std.sync.Mutex<str>>, prefix: str, wait_seconds: u64,
@@ -108,7 +108,7 @@ fn listen_to_client(settings: Settings, out: std.sync.Sink<Outgoing>, inbox: std
 const GRACE_NS: u64 = 2_000_000_000
 
 /// Starts and owns the server process: writes what is queued, and sorts what it says into answers for
-/// blood-gate and everything else, which is the client's.
+/// Amberlight and everything else, which is the client's.
 // shortcut: Blood's child handle cannot be read and written by two tasks at once, so this looks for
 // queued messages every 5 ms; use two tasks once the handle can be split.
 fn run_server(program: [str], queue: std.sync.Channel<Outgoing>, answers: std.sync.Sink<std.json.Value>, prefix: str) -> bool
@@ -135,7 +135,7 @@ fn run_server(program: [str], queue: std.sync.Channel<Outgoing>, answers: std.sy
         }
         if got == 0 { return closing is .Some(_) }
         for found in lines.feed(chunk.view_of()) {
-            let .Some(line) = found else { std.sys.Stdio.eprintln("blood-gate: dropped a message from the server that was too long"); continue }
+            let .Some(line) = found else { std.sys.Stdio.eprintln("amberlight: dropped a message from the server that was too long"); continue }
             let v = std.json.Value.parse(line) ?? {
                 // Stdout carries messages only.
                 std.sys.Stdio.eprintln("server: $line")

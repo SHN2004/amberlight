@@ -3,7 +3,7 @@ namespace proxy_test
 /// What went wrong.
 struct Failed { why: str }
 
-/// One running blood-gate, with this program as its MCP client.
+/// One running Amberlight, with this program as its MCP client.
 linear struct Gate { child: std.sys.IoChild, url: str, token: str, unread: str }
 
 struct Setup { gate: str, shop: str, dir: str, config: str, pause: u64 }
@@ -15,9 +15,9 @@ fn start(s: Setup) -> Gate needs { std.sys.Process, std.sys.Clock } fails { Fail
     errdefer g.kill()
     let said = std.bytes.Bytes.new()
     let text: str = ""
-    // The address is the first thing blood-gate prints.
+    // The address is the first thing Amberlight prints.
     while (try text.find("records in")) is .Err(_) {
-        if g.child.read_stderr_within(mut said, 5_000_000_000)? == 0 { fail Failed { why: "blood-gate did not start: $text" } }
+        if g.child.read_stderr_within(mut said, 5_000_000_000)? == 0 { fail Failed { why: "Amberlight did not start: $text" } }
         text = std.text.from_utf8_lossy(said.view_of())
     }
     let from = text.find("http://") ?? 0
@@ -56,7 +56,7 @@ fn Gate.answer(mut g: Gate, id: str, ms: u64) -> str needs { std.sys.Clock } fai
         let n = g.child.read_stdout_within(mut more, end - now) catch {
             e => { if e.kind is std.sys.IoKind.TimedOut { continue }; fail e },
         }
-        if n == 0 { fail Failed { why: "blood-gate stopped" } }
+        if n == 0 { fail Failed { why: "Amberlight stopped" } }
         g.unread.push(std.text.from_utf8_lossy(more.view_of()))
     }
 }
@@ -166,7 +166,7 @@ fn rules(base: Setup) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.C
     g.choose(shared, "Approve")?
     expect(has(g.answer("k", 5000)?, "refunded 1 for order 47"), "cancelling one of two equal calls stopped the other")?
     expect(count(s.dir, "calls", r#"refund_order {"amount":1,"idempotency_key":"","order_id":"47"#) == 0, "an empty key reached the tool")?
-    // Two names for the tool: blood-gate might read the harmless one and the server the other.
+    // Two names for the tool: Amberlight might read the harmless one and the server the other.
     g.send(r#"{"jsonrpc":"2.0","id":"i","method":"tools/call","params":{"name":"refund_order","name":"get_order","arguments":{"order_id":"46","amount":1}}}"#)?
     expect(has(g.answer("i", 5000)?, "-32600"), "an ambiguous message was not refused")?
     expect(count(s.dir, "calls", "refund_order") == 3, "a denied, cancelled or refused call reached the tool")?
@@ -202,7 +202,7 @@ fn hopeless(base: Setup) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, htt
     }
 }
 
-/// Approves a call, kills blood-gate `after` milliseconds later, starts it again and asks again.
+/// Approves a call, kills Amberlight `after` milliseconds later, starts it again and asks again.
 fn killed(base: Setup, tool: str, args: str, after: u64) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client } fails { Failed, std.sys.IoError }
 {

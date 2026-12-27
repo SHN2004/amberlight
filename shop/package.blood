@@ -1,4 +1,4 @@
-// A fake shop with fake money, as an MCP server. For tests and for trying blood-gate.
+// A fake shop with fake money, as an MCP server. For tests and for trying Amberlight.
 Package {
     name: "shop"
     entry: "shop.main"

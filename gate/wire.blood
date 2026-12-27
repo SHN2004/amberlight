@@ -123,20 +123,20 @@ pub fn read(line: [u8], settings: Settings) -> Message fails { Refused } {
     let rule = settings.rule(tool)
     if rule.safe { return .Pass }
     if rpc.is_empty() { fail Refused { rpc, why: "a tool call needs an id" } }
-    if params.get_view("task") is .Some(_) { fail Refused { rpc, why: "blood-gate cannot run a risky call as a background task" } }
+    if params.get_view("task") is .Some(_) { fail Refused { rpc, why: "Amberlight cannot run a risky call as a background task" } }
     let args = params.get("arguments") ?? std.json.object().finish()
     if !args.is_object() || repeats_a_key(args) { fail Refused { rpc, why: "the arguments must be an object without repeated names" } }
     let key: str = ""
     if !rule.key_arg.is_empty() {
         let given = args.get(rule.key_arg) ?? std.json.Value.Null
-        // An empty key protects nothing, so it counts as none and blood-gate adds its own.
+        // An empty key protects nothing, so it counts as none and Amberlight adds its own.
         if given.is_null() || (given.as_str() ?? "key").trim().is_empty() { args = without(args, rule.key_arg) } else { key = std.json.encode(given) }
     }
     .Call(Call { rpc, tool, args: std.json.encode(sorted(args)), key })
 }
 
 /// The request metadata a client sends when it speaks the version without a handshake, or `.None`.
-/// blood-gate's own requests must carry the same.
+/// Amberlight's own requests must carry the same.
 pub fn metadata(line: [u8]) -> Option<str> {
     let v = std.json.Value.parse_bytes(line) ?? { return .None }
     let meta = (v.get("params") ?? { return .None }).get("_meta") ?? { return .None }
@@ -166,7 +166,7 @@ pub fn clear_result(result: std.json.Value) -> Option<str> {
 
 pub fn result_line(rpc: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$rpc,\"result\":$result}" }
 
-/// An answer in blood-gate's own words.
+/// An answer in Amberlight's own words.
 // shortcut: carries no `structuredContent`, so a client that enforces a tool's output schema reports
 // an error for it; drop `outputSchema` from the tool list if that gets in the way.
 pub fn say(rpc: str, text: str, failed: bool) -> str {
@@ -176,5 +176,5 @@ pub fn say(rpc: str, text: str, failed: bool) -> str {
 
 pub fn error_line(r: Refused) -> str {
     let rpc = if r.rpc.is_empty() { "null" } else { r.rpc.clone() }
-    "{\"jsonrpc\":\"2.0\",\"id\":$rpc,\"error\":{\"code\":-32600,\"message\":${std.json.encode("blood-gate: ${r.why}")}}}"
+    "{\"jsonrpc\":\"2.0\",\"id\":$rpc,\"error\":{\"code\":-32600,\"message\":${std.json.encode("amberlight: ${r.why}")}}}"
 }

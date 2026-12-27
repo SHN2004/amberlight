@@ -1,4 +1,4 @@
-// blood-gate: sits between an MCP client and an MCP server, and holds risky calls for approval.
+// Amberlight: sits between an MCP client and an MCP server, and holds risky calls for approval.
 Package {
     name: "gate"
     entry: "gate.main"

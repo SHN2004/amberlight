@@ -158,7 +158,7 @@ pub enum Choice { Approve, Deny, LookAgain, Clear }
 pub enum Inbox {
     Call(Call),
     Cancel(str),
-    /// The server is ready for blood-gate's own requests.
+    /// The server is ready for Amberlight's own requests.
     Ready,
     Choose { id: str, choice: Choice },
     Stop,
@@ -262,7 +262,7 @@ fn receive(mut d: Desk, call: Call)
     let id: str = ""
     if repeated(entries(d.log.records), call, now, d.settings.repeat_minutes * 60_000) is .Some(e) {
         if e.args != call.args {
-            reply(say(call.rpc, "blood-gate: this idempotency key was already used with other arguments, so the call was not run.", true))
+            reply(say(call.rpc, "amberlight: this idempotency key was already used with other arguments, so the call was not run.", true))
             return
         }
         id = e.id.clone()
@@ -337,14 +337,14 @@ fn answer(rpc: str, e: Entry) -> str needs { Facts } {
     let trouble = if fact.trouble.is_empty() { "" } else { " The last answer was: ${fact.trouble}" }
     match e.mark {
         .Done => if e.looked_up {
-            say(rpc, "blood-gate: this already happened, so it was not sent again. The server says: ${e.result}", false)
+            say(rpc, "amberlight: this already happened, so it was not sent again. The server says: ${e.result}", false)
         } else { result_line(rpc, e.result) },
-        .Opened => say(rpc, "blood-gate: this call is waiting for a person to approve it and has not run. Call again with exactly the same arguments to check on it.", true),
-        .Denied => say(rpc, "blood-gate: a person denied this call. It did not run. Do not try it again.", true),
-        .Expired | .Cancelled => say(rpc, "blood-gate: this call was not approved in time or was cancelled. It did not run.", true),
-        .NeedsPerson => say(rpc, "blood-gate: nobody can tell whether this call went through, so it was not sent again. A person has to check.$trouble", true),
-        .Cleared => say(rpc, "blood-gate: a person checked this call by hand and closed it.", true),
-        .Approved | .Noted => say(rpc, "blood-gate: this call is approved, but the server gave no clear answer. Call again with exactly the same arguments to continue.$trouble", true),
+        .Opened => say(rpc, "amberlight: this call is waiting for a person to approve it and has not run. Call again with exactly the same arguments to check on it.", true),
+        .Denied => say(rpc, "amberlight: a person denied this call. It did not run. Do not try it again.", true),
+        .Expired | .Cancelled => say(rpc, "amberlight: this call was not approved in time or was cancelled. It did not run.", true),
+        .NeedsPerson => say(rpc, "amberlight: nobody can tell whether this call went through, so it was not sent again. A person has to check.$trouble", true),
+        .Cleared => say(rpc, "amberlight: a person checked this call by hand and closed it.", true),
+        .Approved | .Noted => say(rpc, "amberlight: this call is approved, but the server gave no clear answer. Call again with exactly the same arguments to continue.$trouble", true),
     }
 }
 

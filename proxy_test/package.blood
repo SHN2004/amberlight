@@ -1,4 +1,4 @@
-// Runs the built blood-gate and the fake shop for real, and kills blood-gate at many moments.
+// Runs the built Amberlight and the fake shop for real, and kills Amberlight at many moments.
 Package {
     name: "proxy_test"
     entry: "proxy_test.main"
